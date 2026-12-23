@@ -65,6 +65,20 @@ func TestNewVersionReplacesTheTemplate(t *testing.T) {
 	}
 }
 
+// Two checkouts with different migrations can share a server: neither may drop the template the other is about
+// to clone.
+func TestVersionsCanBeUsedAtTheSameTime(t *testing.T) {
+	for _, version := range []string{"left", "right"} {
+		opts := options(t, version)
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			for range 5 {
+				pgtest.New(t, opts)
+			}
+		})
+	}
+}
+
 func connect(t *testing.T, url string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(context.Background(), url)

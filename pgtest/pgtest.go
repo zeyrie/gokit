@@ -56,14 +56,9 @@ func New(t testing.TB, opts Options) string {
 	if err := opts.validate(); err != nil {
 		t.Fatalf("pgtest: %v", err)
 	}
-	template := opts.templateName()
-	if err := ensureTemplate(ctx, opts, template); err != nil {
-		t.Fatalf("pgtest: template %s: %v", template, err)
-	}
-
 	name := opts.Prefix + "_test_" + strings.ReplaceAll(uuid.NewV4().String(), "-", "")
-	if err := exec(ctx, opts.AdminURL, "CREATE DATABASE "+ident(name)+" TEMPLATE "+ident(template)); err != nil {
-		t.Fatalf("pgtest: create database: %v", err)
+	if err := create(ctx, opts, name); err != nil {
+		t.Fatalf("pgtest: %v", err)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -97,32 +92,42 @@ func (o Options) templateName() string {
 	return fmt.Sprintf("%s_tpl_%016x", o.Prefix, fnvHash(o.Version))
 }
 
-// ensureTemplate builds the template if it doesn't exist yet (once across all test processes) and drops
-// stale ones.
-func ensureTemplate(ctx context.Context, opts Options, template string) error {
+// create clones the template into a new database, building the template first if it doesn't exist yet.
+//
+// Both steps happen under one lock, shared by every test process using the prefix. Otherwise a process with
+// another schema version could drop the template as stale just before it is cloned.
+func create(ctx context.Context, opts Options, name string) error {
 	admin, err := pgx.Connect(ctx, opts.AdminURL)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
-	defer func() { _ = admin.Close(context.WithoutCancel(ctx)) }()
+	defer func() { _ = admin.Close(context.WithoutCancel(ctx)) }() // also releases the lock
 
-	// The lock is held for the session, so it serialises template builds across processes.
 	lockID := int64(fnvHash(opts.Prefix + "_tpl")) //nolint:gosec // any 64-bit value is a valid lock key
 	if _, err := admin.Exec(ctx, "SELECT pg_advisory_lock($1)", lockID); err != nil {
 		return fmt.Errorf("lock: %w", err)
 	}
-	defer func() { _, _ = admin.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", lockID) }()
 
+	template := opts.templateName()
+	if err := ensureTemplate(ctx, admin, opts, template); err != nil {
+		return fmt.Errorf("template %s: %w", template, err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+ident(name)+" TEMPLATE "+ident(template)); err != nil {
+		return fmt.Errorf("create database: %w", err)
+	}
+	return nil
+}
+
+// ensureTemplate builds the template if it doesn't exist yet. The caller holds the lock.
+func ensureTemplate(ctx context.Context, admin *pgx.Conn, opts Options, template string) error {
 	var exists bool
 	if err := admin.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", template).Scan(&exists); err != nil {
 		return fmt.Errorf("look up: %w", err)
 	}
-	if !exists {
-		if err := buildTemplate(ctx, admin, opts, template); err != nil {
-			return err
-		}
+	if exists {
+		return nil
 	}
-	return nil
+	return buildTemplate(ctx, admin, opts, template)
 }
 
 func buildTemplate(ctx context.Context, admin *pgx.Conn, opts Options, template string) error {
