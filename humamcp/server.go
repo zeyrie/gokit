@@ -74,11 +74,12 @@ func newMCPServer(api http.Handler, tools map[string]*tool, opts Options) *mcp.S
 			// A page cursor names the last tool, which could be a hidden one, so there is only one page.
 			PageSize: max(len(tools), 1),
 		})
-	c := caller{api: api, prefix: opts.PathPrefix, maxResponse: opts.MaxResponseBytes, logger: opts.Logger}
+	c := caller{api: api, prefix: opts.PathPrefix, maxResponse: opts.MaxResponseBytes, apiContext: opts.APIContext, logger: opts.Logger}
 	for _, t := range tools {
 		server.AddTool(t.definition, c.handler(t))
 	}
-	server.AddReceivingMiddleware(recoverPanics(opts.Logger), offerVisible(tools, opts.Visible))
+	middleware := []mcp.Middleware{recoverPanics(opts.Logger), offerVisible(tools, opts.Visible)}
+	server.AddReceivingMiddleware(append(middleware, opts.Middleware...)...)
 	return server
 }
 

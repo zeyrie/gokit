@@ -54,9 +54,10 @@
 // # Security
 //
 // [Server.Handler] checks the Host header (against DNS rebinding), then the Origin (against other websites),
-// then the bearer token. In-process requests carry the original Host, RemoteAddr and TLS state, so rate limits
-// and logs see the real client. They don't carry context values, since routers keep their state there: anything
-// the API needs from outer middleware has to travel in a header (see [Options.ForwardHeaders]).
+// then the bearer token, and then runs [Options.HTTPMiddleware]. In-process requests carry the original Host, RemoteAddr and TLS state, so rate limits
+// and logs see the real client. They don't carry context values, since routers keep their state there: pass on
+// what the API needs from outer middleware with [Options.APIContext], and what it needs from the client with
+// [Options.ForwardHeaders].
 //
 // The server is stateless and speaks every protocol version of the go-sdk, 2026-07-28 included. From that
 // version on, a client that disconnects cancels its call. Earlier versions define a disconnect not to be a

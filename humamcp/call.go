@@ -18,6 +18,7 @@ type caller struct {
 	api         http.Handler
 	prefix      string
 	maxResponse int64
+	apiContext  func(mcpRequest, base context.Context) context.Context // may be nil
 	logger      *slog.Logger
 }
 
@@ -39,6 +40,9 @@ func (c caller) call(ctx context.Context, t *tool, args map[string]json.RawMessa
 	// Like net/http, end the request's context when the handler returns.
 	apiCtx, cancel := context.WithCancel(withoutValues{ctx})
 	defer cancel()
+	if c.apiContext != nil {
+		apiCtx = c.apiContext(ctx, apiCtx)
+	}
 
 	r, err := t.newRequest(apiCtx, c.prefix, args)
 	if err != nil {

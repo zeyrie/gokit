@@ -28,6 +28,9 @@ func protect(next http.Handler, resource *url.URL, metadataURL string, opts Opti
 	}
 
 	next = captureOrigin(opts.ForwardHeaders, next)
+	if opts.HTTPMiddleware != nil {
+		next = opts.HTTPMiddleware(next)
+	}
 	next = auth.RequireBearerToken(hideUnexpectedErrors(opts.Verifier, opts.Logger), &auth.RequireBearerTokenOptions{
 		ResourceMetadataURL:    metadataURL,
 		AllowMissingExpiration: opts.AllowMissingExpiration,

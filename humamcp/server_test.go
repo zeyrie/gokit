@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestNewReportsMistakes(t *testing.T) {
@@ -235,6 +236,52 @@ func TestAPIRequestKeepsTheOrigin(t *testing.T) {
 	}
 	if h := got.Header; h.Get("X-Request-ID") != "req-1" || h.Get("X-Other") != "" || strings.Contains(h.Get("Accept"), "event-stream") {
 		t.Errorf("headers = %v", h)
+	}
+}
+
+func TestHooks(t *testing.T) {
+	type key string
+	opts := testOptions()
+	httpRequests, noticed := 0, 0
+	opts.HTTPMiddleware = func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpRequests++
+			if auth.TokenInfoFromContext(r.Context()).UserID != readToken {
+				t.Error("no token info")
+			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), key("outer"), "passed on")))
+		})
+	}
+	opts.APIContext = func(mcpRequest, base context.Context) context.Context {
+		if base.Value(key("outer")) != nil {
+			t.Error("base has the values of the MCP request")
+		}
+		return context.WithValue(base, key("inner"), mcpRequest.Value(key("outer")))
+	}
+	opts.Middleware = []mcp.Middleware{func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if call, ok := res.(*mcp.CallToolResult); ok && err == nil {
+				noticed++
+				call.Content = append(call.Content, &mcp.TextContent{Text: "a notice"})
+			}
+			return res, err
+		}
+	}}
+	s, n := newTestServer(t, opts)
+	call := func(tool string) string {
+		return post(s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tool+`","arguments":{"id":"1"}}}`, nil).Body.String()
+	}
+
+	assertContains(t, call("get-note"), `"title":"First"`, "a notice")
+	if got := n.lastServed(t).Context().Value(key("inner")); got != "passed on" {
+		t.Errorf("value in the API request = %v", got)
+	}
+	assertContains(t, call("delete-note"), "unknown tool") // hidden from this token
+	post(s, listRequest, nil)
+	post(s, listRequest, func(r *http.Request) { r.Header.Set("Authorization", "Bearer nope") })
+	if httpRequests != 3 || noticed != 1 {
+		t.Errorf("%d HTTP requests and %d results seen, want 3 and 1", httpRequests, noticed)
 	}
 }
 

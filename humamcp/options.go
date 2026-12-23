@@ -1,9 +1,11 @@
 package humamcp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -61,6 +63,17 @@ type Options struct {
 	// ForwardHeaders are copied from the MCP request to the API request, besides Authorization, which always
 	// is. Header parameters with these names aren't tool arguments.
 	ForwardHeaders []string
+	// APIContext returns the context for the API request that a tool call makes. It gets the context of the MCP
+	// request, and base, which has that one's cancellation but none of its values; it adds to base what the API
+	// needs, such as a request ID. Unlike a header, nobody outside the process can set such a value. Nil adds nothing.
+	APIContext func(mcpRequest, base context.Context) context.Context
+
+	// HTTPMiddleware wraps the handling of MCP requests whose token is valid; [auth.TokenInfoFromContext] returns what
+	// Verifier found. It runs once per HTTP request, whatever is in it, so it is the place for a rate limit.
+	HTTPMiddleware func(http.Handler) http.Handler
+	// Middleware wraps the handling of MCP messages, the first one outermost, for example to add something to every
+	// [mcp.CallToolResult]. It never sees calls to hidden tools.
+	Middleware []mcp.Middleware
 
 	// MaxRequestBytes limits the MCP request body ([DefaultMaxRequestBytes] if zero).
 	MaxRequestBytes int64
