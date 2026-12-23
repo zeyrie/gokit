@@ -32,6 +32,9 @@
 // Callers can make the cap hard to reach by choosing keys that are expensive to vary (an IPv6 /64 prefix rather
 // than a full address) and by checking those before cheap ones such as email addresses. The cap counts keys, not
 // bytes, so callers should also reject overlong keys.
+//
+// To the caller, a refusal by a full limiter looks like any other. Use OnFull to be told about it, for example to
+// log a warning: it means the limiter is under attack or its cap is too low.
 package ratelimit
 
 import (
@@ -91,6 +94,20 @@ func WithMaxKeys(n int) Option {
 	return func(l *Limiter) { l.maxKeys = n }
 }
 
+// OnFull sets a function to call when the limiter is full and refuses unknown keys. It isn't called for keys that
+// used up their own limit.
+//
+// The first refusal is reported at once, and further ones at most once per FullReportInterval, so an attacker
+// can't use reports to flood a log. Each report says how many events were refused since the previous one. Reports
+// are made during calls to Allow, so the last refusals of an attack are reported by the first call after the
+// interval, whatever its key.
+//
+// The function runs in the goroutine that called Allow, which waits for it. It doesn't block other callers and may
+// use the limiter itself. If it can take longer than FullReportInterval, it must be safe for concurrent use.
+func OnFull(report func(refused int)) Option {
+	return func(l *Limiter) { l.full.report = report }
+}
+
 // Limiter applies the same Limit to every key separately. Create it with New. It is safe for concurrent use.
 type Limiter struct {
 	limit   Limit
@@ -100,6 +117,7 @@ type Limiter struct {
 	mu      sync.Mutex
 	buckets map[string]*bucket
 	refills refillQueue
+	full    fullReports
 }
 
 // New returns a Limiter that applies limit to every key, using c to tell the time.
@@ -133,16 +151,31 @@ func New(limit Limit, c clock.Clock, opts ...Option) (*Limiter, error) {
 // After retryAfter an event for key is allowed, unless other events took the capacity first. When sending it
 // as an HTTP Retry-After header, round up to whole seconds.
 func (l *Limiter) Allow(key string) (allowed bool, retryAfter time.Duration) {
+	allowed, retryAfter, refusedByFull := l.decide(key)
+	if refusedByFull > 0 {
+		l.full.report(refusedByFull) // outside the lock, so it can be slow or use the limiter
+	}
+	return allowed, retryAfter
+}
+
+// decide does the work of Allow under the lock. It also returns how many refusals by a full limiter to report now.
+func (l *Limiter) decide(key string) (allowed bool, retryAfter time.Duration, refusedByFull int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	// Read under the lock, so buckets see time in order.
 	now := l.clock.Now()
 	l.forgetFull(now)
+	allowed, retryAfter = l.take(key, now)
+	return allowed, retryAfter, l.full.takeDue(now)
+}
 
+// take takes a token for key, or returns how long to wait before trying again.
+func (l *Limiter) take(key string, now time.Time) (allowed bool, retryAfter time.Duration) {
 	b, known := l.buckets[key]
 	if !known {
 		if len(l.buckets) >= l.maxKeys {
+			l.full.countRefusal()
 			return false, l.refills[0].fullAt.Sub(now)
 		}
 		b = l.track(key)
