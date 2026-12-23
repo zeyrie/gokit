@@ -161,7 +161,7 @@ func (o *OpenShip) checkReceipt(body []byte, readErr error) error {
 }
 
 func (o *OpenShip) statusError(status int, body []byte) error {
-	return fmt.Errorf("mail: openship: HTTP %d: %q", status, o.detail(body))
+	return &ReplyError{Code: status, Err: fmt.Errorf("mail: openship: HTTP %d: %q", status, o.detail(body))}
 }
 
 // detail shortens a response for an error message. A server may quote the API key back, so it is removed first.
