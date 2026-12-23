@@ -171,7 +171,11 @@ func (s *SMTP) Send(ctx context.Context, msg Message) error {
 	if err == nil || m.IsDelivered() {
 		return nil
 	}
-	if code := replyCode(err); code >= 500 && code <= 599 {
+	code := replyCode(err)
+	if code != 0 {
+		err = &ReplyError{Code: code, Err: err}
+	}
+	if code >= 500 && code <= 599 {
 		return &PermanentError{Err: fmt.Errorf("mail: smtp: %w", err)}
 	}
 	if ctx.Err() != nil {
