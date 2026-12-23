@@ -1,5 +1,5 @@
 // Package mail sends transactional email through interchangeable drivers: an SMTP relay, the OpenShip
-// sending API, or a structured log for development.
+// sending API, or a structured log for when email isn't set up.
 //
 // Every driver is a Mailer. Choose one at start-up, give it a Sender, and pass it around as an interface:
 //

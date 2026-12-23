@@ -16,7 +16,8 @@ type LogOptions struct {
 //
 // WARNING: it logs the recipient, the subject and the whole text body. Sign-in links, one-time codes and
 // anything else in the message are exposed to everyone who can read the logs, and stay there for as long as
-// the logs are kept. Use it for local development only, never where real people sign in.
+// the logs are kept. It lets a server work before email is set up. Outside development, warn loudly at
+// start-up when it is in use, and restrict who can read the logs.
 type Log struct {
 	logger *slog.Logger
 }
