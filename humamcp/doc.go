@@ -54,8 +54,8 @@
 // # Security
 //
 // [Server.Handler] checks the Host header (against DNS rebinding), then the Origin (against other websites),
-// then the bearer token, and then runs [Options.HTTPMiddleware]. In-process requests carry the original Host, RemoteAddr and TLS state, so rate limits
-// and logs see the real client. They don't carry context values, since routers keep their state there: pass on
+// then the bearer token, and then runs [Options.HTTPMiddleware]. In-process requests carry the original Host,
+// RemoteAddr and TLS state, so rate limits and logs see the real client. They don't carry context values, since routers keep their state there: pass on
 // what the API needs from outer middleware with [Options.APIContext], and what it needs from the client with
 // [Options.ForwardHeaders].
 //
