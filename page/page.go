@@ -2,12 +2,11 @@
 //
 // A list is sorted by a key that is unique for each item, such as a time and an ID. A page holds the items after the
 // key of the previous page's last item, so items added or removed meanwhile never shift the next page: nothing is shown
-// twice or skipped. The cursor is that key, encoded as text that clients pass back without looking into it.
+// twice or skipped. The cursor is that key, as text that clients pass back without looking into it.
 //
-// Cursors are signed with HMAC-SHA256, and a Codec refuses every cursor that it didn't make itself. Clients can't
-// make up keys, such as IDs that they would otherwise use to probe what exists, and a cursor of one list never works
-// for another. Signing doesn't hide the key: whoever decodes a cursor can read it, so keys that must stay secret don't
-// belong in one.
+// Cursors are sealed with AES-256-GCM (Sealer), with the list's name as additional data. Nobody can read the key in a
+// cursor, so it may hold IDs that count everything on the server, or times; nobody can change it or make one up to probe
+// what exists; and a cursor of one list is refused by every other. A Codec refuses every text that it didn't seal.
 //
 // A list asks for one item more than the page holds and lets Cut decide whether there is a next page:
 //
@@ -18,6 +17,7 @@ package page
 
 import (
 	"bytes"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -35,16 +35,17 @@ const MinKeySize = 32
 // tagSize is the length in bytes of an Opaque text, before it is encoded.
 const tagSize = 16
 
-// Uses of the MAC, so that a cursor can't be passed off as an opaque ID or the other way round.
+// Purposes of the keys that a Codec derives from its own, so that sealing and Opaque never share one.
 const (
-	useCursor = "cursor"
-	useOpaque = "opaque"
+	purposeSeal   = "pkg/page cursors"
+	purposeOpaque = "pkg/page opaque IDs"
 )
 
 // Codec makes and reads the cursors of one list, whose items are sorted by keys of type K.
 type Codec[K any] struct {
-	key  []byte
-	list string
+	sealer    *Sealer
+	opaqueKey []byte
+	list      []byte
 }
 
 // NewCodec returns a Codec for the list with this name, which tells it apart from other lists that share the key.
@@ -56,27 +57,35 @@ func NewCodec[K any](key []byte, list string) (*Codec[K], error) {
 	if list == "" {
 		return nil, errors.New("page: the list needs a name")
 	}
-	return &Codec[K]{key: bytes.Clone(key), list: list}, nil
+	sealKey, err := hkdf.Key(sha256.New, key, nil, purposeSeal, SealKeySize)
+	if err != nil {
+		return nil, fmt.Errorf("page: %w", err)
+	}
+	opaqueKey, err := hkdf.Key(sha256.New, key, nil, purposeOpaque, sha256.Size)
+	if err != nil {
+		return nil, fmt.Errorf("page: %w", err)
+	}
+	sealer, err := NewSealer(sealKey)
+	if err != nil {
+		return nil, err
+	}
+	return &Codec[K]{sealer: sealer, opaqueKey: opaqueKey, list: []byte(list)}, nil
 }
 
-// Encode returns the cursor that stands for key: the key and its MAC.
+// Encode returns the cursor that stands for key. Encoding the same key twice gives different cursors.
 func (c *Codec[K]) Encode(key K) (string, error) {
 	payload, err := json.Marshal(key)
 	if err != nil {
 		return "", fmt.Errorf("page: encode cursor: %w", err)
 	}
-	return base64.RawURLEncoding.EncodeToString(append(c.mac(useCursor, payload), payload...)), nil
+	return c.sealer.Seal(payload, c.list), nil
 }
 
 // Decode returns the key of a cursor that this Codec made, or ErrInvalidCursor for any other text.
 func (c *Codec[K]) Decode(cursor string) (K, error) {
 	var key K
-	b, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil || len(b) <= sha256.Size {
-		return key, ErrInvalidCursor
-	}
-	tag, payload := b[:sha256.Size], b[sha256.Size:]
-	if !hmac.Equal(tag, c.mac(useCursor, payload)) {
+	payload, err := c.sealer.Open(cursor, c.list)
+	if err != nil {
 		return key, ErrInvalidCursor
 	}
 	d := json.NewDecoder(bytes.NewReader(payload))
@@ -87,25 +96,17 @@ func (c *Codec[K]) Decode(cursor string) (K, error) {
 	return key, nil
 }
 
-// Opaque returns a short text that stands for key and reveals nothing about it, such as an ID for an item that its
-// list may not show. Equal keys give equal texts, and different keys different ones, for all practical purposes.
+// Opaque returns a short text that stands for key and reveals nothing about it, such as an ID for an item whose own
+// ID the list may not show. Equal keys give equal texts, and different keys different ones, for all practical purposes.
 func (c *Codec[K]) Opaque(key K) (string, error) {
 	payload, err := json.Marshal(key)
 	if err != nil {
 		return "", fmt.Errorf("page: encode opaque ID: %w", err)
 	}
-	return base64.RawURLEncoding.EncodeToString(c.mac(useOpaque, payload)[:tagSize]), nil
-}
-
-// mac authenticates payload for one use in this list. The list's name and the use are length-prefixed, so no two
-// combinations sign the same bytes.
-func (c *Codec[K]) mac(use string, payload []byte) []byte {
-	h := hmac.New(sha256.New, c.key)
-	for _, part := range []string{c.list, use} {
-		_, _ = fmt.Fprintf(h, "%d:%s", len(part), part)
-	}
+	h := hmac.New(sha256.New, c.opaqueKey)
+	_, _ = fmt.Fprintf(h, "%d:%s", len(c.list), c.list) // length-prefixed, so no two lists sign the same bytes
 	_, _ = h.Write(payload)
-	return h.Sum(nil)
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:tagSize]), nil
 }
 
 // Size returns how many items a page holds: fallback if asked is zero or less, otherwise asked, but at most limit.

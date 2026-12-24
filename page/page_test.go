@@ -50,26 +50,65 @@ func TestOnlyCursorsOfTheSameCodecAreValid(t *testing.T) {
 	}
 	raw, _ := base64.RawURLEncoding.DecodeString(cursor)
 	changed := bytes.Clone(raw)
-	changed[len(changed)-2] ^= 1 // another ID, with the old MAC
-	unsigned := base64.RawURLEncoding.EncodeToString(raw[32:])
+	changed[len(changed)/2] ^= 1
 	otherList, _ := codec[key](t, "accounts").Encode(key{ID: 1})
 	otherKey, _ := page.NewCodec[key](bytes.Repeat([]byte{8}, page.MinKeySize), "events")
 	fromOtherKey, _ := otherKey.Encode(key{ID: 1})
 	opaque, _ := c.Opaque(key{ID: 1})
+	plain := base64.RawURLEncoding.EncodeToString([]byte(`{"at":"2026-12-24T09:00:00Z","id":1}`))
 	for name, cursor := range map[string]string{
 		"empty":        "",
 		"not base64":   "not base64!",
-		"unsigned":     unsigned,
+		"plain JSON":   plain,
 		"changed":      base64.RawURLEncoding.EncodeToString(changed),
 		"other list":   otherList,
 		"other key":    fromOtherKey,
 		"an opaque ID": opaque,
 		"twice":        cursor + cursor,
 		"cut":          cursor[:len(cursor)-1],
-		"only the MAC": base64.RawURLEncoding.EncodeToString(raw[:32]),
 	} {
 		if _, err := c.Decode(cursor); !errors.Is(err, page.ErrInvalidCursor) {
 			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestCursorsRevealNothing(t *testing.T) {
+	c := codec[key](t, "events")
+	k := key{At: time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC), ID: 987654321}
+	first, _ := c.Encode(k)
+	second, _ := c.Encode(k)
+	if first == second {
+		t.Error("the same key gave the same cursor")
+	}
+	for _, cursor := range []string{first, second} {
+		raw, _ := base64.RawURLEncoding.DecodeString(cursor)
+		for _, secret := range []string{"987654321", "2026", `"id"`} {
+			if strings.Contains(string(raw), secret) || strings.Contains(cursor, secret) {
+				t.Errorf("a cursor shows %q", secret)
+			}
+		}
+		if got, err := c.Decode(cursor); err != nil || got.ID != k.ID || !got.At.Equal(k.At) {
+			t.Errorf("Decode = %+v, %v", got, err)
+		}
+	}
+}
+
+func TestSealer(t *testing.T) {
+	s, err := page.NewSealer(bytes.Repeat([]byte{3}, page.SealKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := s.Seal([]byte("position 42"), []byte("live"))
+	if got, err := s.Open(sealed, []byte("live")); err != nil || string(got) != "position 42" {
+		t.Errorf("Open = %q, %v", got, err)
+	}
+	if _, err := s.Open(sealed, []byte("audit")); !errors.Is(err, page.ErrNotSealed) {
+		t.Errorf("other additional data: %v", err)
+	}
+	for _, size := range []int{16, 31, 33, 64} {
+		if _, err := page.NewSealer(make([]byte, size)); err == nil {
+			t.Errorf("a key of %d bytes", size)
 		}
 	}
 }
@@ -143,7 +182,16 @@ func Example() {
 	names, _ := page.NewCodec[string](key, "names")
 	rows := []string{"c", "b", "a"} // a list asked for 2+1 items
 	items, next, _ := page.Cut(names, rows, 2, func(s string) string { return s })
-	after, _ := names.Decode(next)
+	after, _ := names.Decode(next) // next is sealed: only names can read it
 	fmt.Println(items, after)
 	// Output: [c b] b
+}
+
+func ExampleSealer() {
+	sealer, _ := page.NewSealer(bytes.Repeat([]byte{2}, page.SealKeySize)) // a secret in real use
+	token := sealer.Seal([]byte("anything"), []byte("one use"))
+	opened, _ := sealer.Open(token, []byte("one use"))
+	_, refused := sealer.Open(token, []byte("another use"))
+	fmt.Println(string(opened), refused)
+	// Output: anything page: not sealed by this key for this use
 }
