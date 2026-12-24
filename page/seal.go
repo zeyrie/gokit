@@ -40,7 +40,8 @@ func NewSealer(key []byte) (*Sealer, error) {
 // Seal returns plaintext sealed as URL-safe text. additional isn't in the text, but Open needs the same: it binds the
 // text to one use, such as one list. Sealing the same plaintext twice gives different texts.
 func (s *Sealer) Seal(plaintext, additional []byte) string {
-	return base64.RawURLEncoding.EncodeToString(s.aead.Seal(nil, nil, plaintext, additional))
+	sealed := s.aead.Seal(nil, nil, plaintext, additional) //nolint:gosec // G407: NewGCMWithRandomNonce makes a random nonce for each seal and wants none
+	return base64.RawURLEncoding.EncodeToString(sealed)
 }
 
 // Open returns what Seal sealed with the same additional data, or ErrNotSealed for any other text.
