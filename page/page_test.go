@@ -195,3 +195,40 @@ func ExampleSealer() {
 	fmt.Println(string(opened), refused)
 	// Output: anything page: not sealed by this key for this use
 }
+
+func TestAKeyringGivesEachListItsOwnCursors(t *testing.T) {
+	ring, err := page.NewKeyring(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := page.For[key](ring, "tokens").Encode(key{ID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := page.For[key](ring, "tokens").Decode(cursor); err != nil || got.ID != 1 {
+		t.Errorf("the same list: %+v, %v", got, err)
+	}
+	if _, err := page.For[key](ring, "agents").Decode(cursor); !errors.Is(err, page.ErrInvalidCursor) {
+		t.Errorf("another list: %v", err)
+	}
+	if _, err := page.NewKeyring(secret[:page.MinKeySize-1]); err == nil {
+		t.Error("a short key")
+	}
+}
+
+func TestACodecWithoutAKeyWorksForNothing(t *testing.T) {
+	for name, c := range map[string]*page.Codec[key]{
+		"no key":  page.For[key](page.Keyring{}, "tokens"),
+		"no name": page.For[key](func() page.Keyring { r, _ := page.NewKeyring(secret); return r }(), ""),
+	} {
+		if _, err := c.Encode(key{ID: 1}); err == nil {
+			t.Errorf("%s: a cursor", name)
+		}
+		if _, err := c.Opaque(key{ID: 1}); err == nil {
+			t.Errorf("%s: an opaque ID", name)
+		}
+		if _, err := c.Decode("x"); !errors.Is(err, page.ErrInvalidCursor) {
+			t.Errorf("%s: Decode = %v", name, err)
+		}
+	}
+}

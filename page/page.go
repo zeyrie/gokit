@@ -43,6 +43,7 @@ const (
 
 // Codec makes and reads the cursors of one list, whose items are sorted by keys of type K.
 type Codec[K any] struct {
+	err       error // why it can't work, for a Codec of a Keyring without a key
 	sealer    *Sealer
 	opaqueKey []byte
 	list      []byte
@@ -74,6 +75,9 @@ func NewCodec[K any](key []byte, list string) (*Codec[K], error) {
 
 // Encode returns the cursor that stands for key. Encoding the same key twice gives different cursors.
 func (c *Codec[K]) Encode(key K) (string, error) {
+	if c.err != nil {
+		return "", c.err
+	}
 	payload, err := json.Marshal(key)
 	if err != nil {
 		return "", fmt.Errorf("page: encode cursor: %w", err)
@@ -84,6 +88,9 @@ func (c *Codec[K]) Encode(key K) (string, error) {
 // Decode returns the key of a cursor that this Codec made, or ErrInvalidCursor for any other text.
 func (c *Codec[K]) Decode(cursor string) (K, error) {
 	var key K
+	if c.err != nil {
+		return key, fmt.Errorf("%w: %w", ErrInvalidCursor, c.err)
+	}
 	payload, err := c.sealer.Open(cursor, c.list)
 	if err != nil {
 		return key, ErrInvalidCursor
@@ -99,6 +106,9 @@ func (c *Codec[K]) Decode(cursor string) (K, error) {
 // Opaque returns a short text that stands for key and reveals nothing about it, such as an ID for an item whose own
 // ID the list may not show. Equal keys give equal texts, and different keys different ones, for all practical purposes.
 func (c *Codec[K]) Opaque(key K) (string, error) {
+	if c.err != nil {
+		return "", c.err
+	}
 	payload, err := json.Marshal(key)
 	if err != nil {
 		return "", fmt.Errorf("page: encode opaque ID: %w", err)
