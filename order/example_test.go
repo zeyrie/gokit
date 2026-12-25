@@ -10,6 +10,7 @@ func Example() {
 	first, _ := order.Between("", "")
 	last, _ := order.Between(first, "")
 	middle, _ := order.Between(first, last)
-	fmt.Println(first < middle, middle < last)
-	// Output: true true
+	before, _ := order.Between("", first)
+	fmt.Println(before, first, middle, last)
+	// Output: Zz a0 a0V a1
 }
