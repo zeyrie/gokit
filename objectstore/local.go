@@ -60,7 +60,10 @@ const (
 // renamed together while the store holds a lock that its readers also take, so a reader sees an object's content
 // and content type from the same Put, the old one or the new one, never part of one. (Should storing the content
 // type fail after the content, Put returns an error and the object reads as "application/octet-stream".) Delete
-// removes directories it leaves empty, under the same lock.
+// removes directories it leaves empty, under the same lock. Two cases fall outside this: if the process dies
+// between the two renames, the new content keeps the previous content type until the next Put of its key; and a
+// symbolic link to a directory, placed inside objects by other means, splits the content of the objects below it
+// from their content types, which stay at the link's own path in meta.
 //
 // Local is not for production. It has none of a storage service's durability, replication or access control,
 // serves one machine only, and has no time limits of its own beyond the caller's context. Its lock is held in
@@ -332,7 +335,7 @@ func (l *Local) GetRange(ctx context.Context, key string, offset, length int64) 
 		return Section{}, fmt.Errorf("objectstore: get range %q: %w", key, err)
 	}
 	section := Section{Offset: offset, Length: rangeEnd(offset, length, info.Size) - offset, Info: info}
-	section.Body = readCloser{Reader: contextReader{ctx: ctx, r: io.LimitReader(f, section.Length)}, Closer: f}
+	section.Body = readCloser{Reader: contextReader{ctx: ctx, r: exactly(f, section.Length)}, Closer: f}
 	return section, nil
 }
 

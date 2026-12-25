@@ -351,6 +351,23 @@ func TestNewLocalRemovesOldTemporaryFiles(t *testing.T) {
 	}
 }
 
+// A section whose file is cut short by other means while it is read ends with an error, not a clean end.
+func TestLocalSectionEndingEarly(t *testing.T) {
+	l := newLocal(t)
+	put(t, l, "a", "0123456789", "text/plain")
+	section, err := l.GetRange(t.Context(), "a", 2, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = section.Body.Close() }()
+	if err := os.Truncate(filepath.Join(l.Dir(), "objects", "a"), 4); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := io.ReadAll(section.Body); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("read %q, err = %v, want io.ErrUnexpectedEOF", body, err)
+	}
+}
+
 // errorOf returns the error of a call that also returns a value, closing the value's body if it has one.
 func errorOf[T any](value T, err error) error {
 	switch v := any(value).(type) {

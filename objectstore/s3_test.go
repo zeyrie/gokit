@@ -341,6 +341,8 @@ func TestS3RejectsAWrongPartialAnswer(t *testing.T) {
 		{"content length too short", 0, 4, "bytes 0-3/10", "2", "01"},
 		{"content length too long", 0, 2, "bytes 0-1/10", "4", "0123"},
 		{"no such range", 0, 2, "bytes 5-1/10", "2", "01"},
+		{"shorter before the end", 0, 100, "bytes 0-49/1000", "50", strings.Repeat("x", 50)},
+		{"shorter at the end, wrong size", 0, 100, "bytes 0-49/60", "50", strings.Repeat("x", 50)},
 	}
 	for _, tt := range tests {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -376,6 +378,25 @@ func TestS3BoundsThePartialBody(t *testing.T) {
 	defer func() { _ = section.Body.Close() }()
 	if body, err := io.ReadAll(section.Body); err != nil || string(body) != "01" || section.Length != 2 {
 		t.Errorf("read %q, length %d, err = %v", body, section.Length, err)
+	}
+}
+
+// A body that ends before the range does is an error, not a clean end, even without a Content-Length.
+func TestS3PartialBodyEndingEarly(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-9/10")
+		w.WriteHeader(http.StatusPartialContent)
+		_ = http.NewResponseController(w).Flush() // chunked: ending the handler ends the body cleanly
+		_, _ = io.WriteString(w, "01234")
+	}))
+	defer server.Close()
+	section, err := newS3(t, localOptions(server.URL)).GetRange(t.Context(), "key", 0, objectstore.ToEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = section.Body.Close() }()
+	if body, err := io.ReadAll(section.Body); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("read %q, err = %v, want io.ErrUnexpectedEOF", body, err)
 	}
 }
 

@@ -253,7 +253,7 @@ func (s *S3) GetRange(ctx context.Context, key string, offset, length int64) (Se
 	if contentRange := aws.ToString(out.ContentRange); contentRange != "" {
 		first, last, size, ok := parseContentRange(contentRange)
 		switch {
-		case !ok || first != offset || last >= rangeEnd(offset, length, math.MaxInt64):
+		case !ok || first != offset || last != rangeEnd(offset, length, size)-1:
 			err = fmt.Errorf("the service answered with another range, %q", contentRange)
 		case out.ContentLength != nil && *out.ContentLength != last-first+1:
 			err = fmt.Errorf("the service answered with range %q but %d bytes", contentRange, *out.ContentLength)
@@ -265,7 +265,7 @@ func (s *S3) GetRange(ctx context.Context, key string, offset, length int64) (Se
 		}
 		section.Offset, section.Length, section.Size = first, last-first+1, size
 		section.Body = &cancelOnClose{
-			ReadCloser: readCloser{Reader: io.LimitReader(out.Body, section.Length), Closer: out.Body},
+			ReadCloser: readCloser{Reader: exactly(out.Body, section.Length), Closer: out.Body},
 			cancel:     cancel,
 		}
 		return section, nil
@@ -290,7 +290,7 @@ func (s *S3) GetRange(ctx context.Context, key string, offset, length int64) (Se
 	section.Offset = offset
 	section.Length = rangeEnd(offset, length, section.Size) - offset
 	section.Body = &cancelOnClose{
-		ReadCloser: readCloser{Reader: io.LimitReader(out.Body, section.Length), Closer: out.Body},
+		ReadCloser: readCloser{Reader: exactly(out.Body, section.Length), Closer: out.Body},
 		cancel:     cancel,
 	}
 	return section, nil
@@ -400,6 +400,29 @@ func withTimeout(ctx context.Context, timeout time.Duration) (context.Context, c
 		return context.WithCancel(ctx)
 	}
 	return context.WithTimeout(ctx, timeout)
+}
+
+// exactly returns a reader of the next n bytes of r that fails with io.ErrUnexpectedEOF if r ends before them.
+func exactly(r io.Reader, n int64) io.Reader { return &exactReader{r: r, remaining: n} }
+
+type exactReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (e *exactReader) Read(p []byte) (int, error) {
+	if e.remaining <= 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > e.remaining {
+		p = p[:e.remaining]
+	}
+	n, err := e.r.Read(p)
+	e.remaining -= int64(n)
+	if errors.Is(err, io.EOF) && e.remaining > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 type readCloser struct {
