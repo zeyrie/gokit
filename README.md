@@ -14,7 +14,7 @@ go get github.com/zeyrie/gokit@latest
 | [`humamcp`](humamcp) | Serves a Huma API as an MCP server: every operation becomes a tool, run through the API's own handler |
 | [`ids`](ids) | ID generation behind an interface, for deterministic tests |
 | [`mail`](mail) | Transactional email through drivers: OpenShip, SMTP, or the log (development) |
-| [`objectstore`](objectstore) | Files under string keys in S3 or any S3-compatible service |
+| [`objectstore`](objectstore) | Files under string keys in S3 or any S3-compatible service, or in a local directory for development and tests; ranged reads, stat and upload checksums |
 | [`order`](order) | Keys for an order that people choose: moving one item writes one key, and keys stay short as lists grow |
 | [`page`](page) | Keyset pagination with opaque, sealed cursors |
 | [`pgtest`](pgtest) | A fresh, fully migrated PostgreSQL database for every test |
@@ -33,6 +33,8 @@ golangci-lint run ./...
 PGTEST_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/postgres?sslmode=disable go test -race ./...
 ```
 
-`pgtest` tests skip when `PGTEST_DATABASE_URL` isn't set. `objectstore` S3 tests skip without an S3 endpoint.
+`pgtest` tests skip when `PGTEST_DATABASE_URL` isn't set. `objectstore` S3 tests skip without an S3 endpoint
+(`OBJECTSTORE_TEST_ENDPOINT`, `OBJECTSTORE_TEST_BUCKET`, `OBJECTSTORE_TEST_ACCESS_KEY_ID`,
+`OBJECTSTORE_TEST_SECRET_ACCESS_KEY`); its local driver runs the same conformance tests without one.
 
 History: these packages started in Crowzex's `pkg/` and were moved here with their history.
