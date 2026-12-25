@@ -224,8 +224,10 @@ func (s *S3) Get(ctx context.Context, key string) (Object, error) {
 	}, nil
 }
 
-// GetRange implements RangeReader with an HTTP Range request. If the service ignores the range and sends the
-// whole object, the bytes before the range are skipped.
+// GetRange implements RangeReader with an HTTP Range request. An answer with a range other than the one asked for
+// (or less of it at the end of the object) is an error. If the service ignores the range and sends the whole
+// object, the driver reads and discards the bytes before the offset; if it doesn't say how long the object is
+// then, that is an error too.
 func (s *S3) GetRange(ctx context.Context, key string, offset, length int64) (Section, error) {
 	if err := checkRange(offset, length); err != nil {
 		return Section{}, fmt.Errorf("objectstore: get range %q: %w", key, err)
@@ -250,17 +252,31 @@ func (s *S3) GetRange(ctx context.Context, key string, offset, length int64) (Se
 	section := Section{Info: info}
 	if contentRange := aws.ToString(out.ContentRange); contentRange != "" {
 		first, last, size, ok := parseContentRange(contentRange)
-		if !ok || first != offset {
+		switch {
+		case !ok || first != offset || last >= rangeEnd(offset, length, math.MaxInt64):
+			err = fmt.Errorf("the service answered with another range, %q", contentRange)
+		case out.ContentLength != nil && *out.ContentLength != last-first+1:
+			err = fmt.Errorf("the service answered with range %q but %d bytes", contentRange, *out.ContentLength)
+		}
+		if err != nil {
 			_ = out.Body.Close()
 			cancel()
-			return Section{}, fmt.Errorf("objectstore: get range %q: the service answered with range %q", key, contentRange)
+			return Section{}, s.redact.error(fmt.Errorf("objectstore: get range %q: %w", key, err))
 		}
 		section.Offset, section.Length, section.Size = first, last-first+1, size
-		section.Body = &cancelOnClose{ReadCloser: out.Body, cancel: cancel}
+		section.Body = &cancelOnClose{
+			ReadCloser: readCloser{Reader: io.LimitReader(out.Body, section.Length), Closer: out.Body},
+			cancel:     cancel,
+		}
 		return section, nil
 	}
 	// The whole object came back.
-	section.Size = aws.ToInt64(out.ContentLength)
+	if out.ContentLength == nil {
+		_ = out.Body.Close()
+		cancel()
+		return Section{}, fmt.Errorf("objectstore: get range %q: the service ignored the range and didn't say how long the object is", key)
+	}
+	section.Size = *out.ContentLength
 	if offset >= section.Size {
 		_ = out.Body.Close()
 		cancel()

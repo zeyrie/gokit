@@ -15,43 +15,61 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 )
 
 const (
-	// localMeta is the directory, inside the root, that holds the driver's own files. Keys can't start with it.
-	localMeta = ".objectstore"
-	// localTemp holds files being written, until they are renamed into place.
-	localTemp = localMeta + "/tmp"
-	// localTypes mirrors the objects' paths with files holding their content types.
-	localTypes = localMeta + "/types"
-	// defaultContentType is reported for a file that was put in the directory by other means than Put.
+	// localObjects, localMeta and localTemp are the directories, side by side in the store's directory, that hold
+	// the objects, their content types (at the same paths as the objects), and files being written. Each is
+	// opened as an os.Root of its own, so no key can name a file outside the objects.
+	localObjects = "objects"
+	localMeta    = "meta"
+	localTemp    = "tmp"
+	// defaultContentType is reported for a file that was put among the objects by other means than Put.
 	defaultContentType = "application/octet-stream"
-	// renameAttempts bounds the retries when a concurrent Delete removes a directory a Put has just created.
-	renameAttempts = 5
+	// staleTemp is the age after which NewLocal removes a temporary file. A file being written gets a new
+	// modification time with every write, and is renamed right after its last one, so only a Put whose body has
+	// sent nothing for this long can lose its file; that Put then fails, without storing anything.
+	staleTemp = 24 * time.Hour
 )
 
-// Local is a store in a directory on disk, for development and tests. It behaves like S3 for every operation:
-// ranges, Stat, checksum verification on upload, and ErrNotFound.
+// Local is a store in a directory on disk, for development and tests. It has the same semantics as S3 for
+// Put, Get, GetRange, Stat and Delete, including checksum verification on upload and ErrNotFound, with the
+// differences about keys below.
 //
-// Each object is a plain file at its key below the directory, so "videos/a.mp4" is videos/a.mp4 and can be opened
-// with any program. Content types are kept in a hidden directory, .objectstore, that mirrors the objects' paths.
-// A file copied into the directory by other means is an object too, with the content type
-// "application/octet-stream".
+// The directory holds three directories: objects, with each object as a plain file at its key's path (the
+// object "videos/a.mp4" is objects/videos/a.mp4 below Dir and can be opened with any program); meta, with the
+// content types; and tmp, for files being written. A file copied into objects by other means is an object too,
+// with the content type "application/octet-stream".
 //
-// Writes go to a temporary file that is renamed into place when complete, so a reader sees either the old object
-// or the new one, never part of one. Keys can't reach outside the directory: a key must be a slash-separated
-// relative path without empty, "." or ".." elements and must not start with ".objectstore", or the error wraps
-// ErrInvalidKey; files are opened with os.Root, so a symbolic link inside the directory can't lead outside it
-// either. Since keys are paths, "a" and "a/b" can't both hold objects, as they can in S3. Delete removes
-// directories it leaves empty.
+// Keys are paths below objects, which makes them differ from S3 keys:
+//
+//   - A key must be a slash-separated relative path without empty, "." or ".." elements, and each element must
+//     fit the file system's limit on names (usually 255 bytes or characters); otherwise the error wraps ErrInvalidKey. A key
+//     that is valid on Unix may be invalid on Windows, e.g. one containing a backslash or a colon.
+//   - "a" and "a/b" can't both hold objects.
+//   - On a file system that ignores case or normalises Unicode, as macOS's usually does, keys that differ only
+//     in case or normalisation ("Clip" and "clip") are the same object.
+//
+// Every file is opened through os.Root, so neither ".." nor a symbolic link inside objects can lead outside it;
+// a link to a file inside objects works.
+//
+// Writes go to a temporary file that is renamed into place when complete. The content and its content type are
+// renamed together while the store holds a lock that its readers also take, so a reader sees an object's content
+// and content type from the same Put, the old one or the new one, never part of one. (Should storing the content
+// type fail after the content, Put returns an error and the object reads as "application/octet-stream".) Delete
+// removes directories it leaves empty, under the same lock.
 //
 // Local is not for production. It has none of a storage service's durability, replication or access control,
-// serves one machine only, and has no time limits of its own beyond the caller's context. Content and content
-// type are two files replaced one after the other, so while the same key is being replaced a reader can briefly
-// get the new content with the old content type.
+// serves one machine only, and has no time limits of its own beyond the caller's context. Its lock is held in
+// memory: use one Local per directory, as two Locals or two processes writing to one directory don't coordinate.
 type Local struct {
 	dir string
+	// mu is held to change the objects or meta directories (Put's renames, Delete) and shared to read an
+	// object's content and content type together.
+	mu sync.RWMutex
 }
 
 var (
@@ -61,7 +79,8 @@ var (
 	_ OptionsPutter = (*Local)(nil)
 )
 
-// NewLocal returns a store in the directory dir, creating it if needed.
+// NewLocal returns a store in the directory dir, creating it and the directories inside it if needed. It removes
+// temporary files that a Put left behind more than a day ago, e.g. when its process ended.
 func NewLocal(dir string) (*Local, error) {
 	if dir == "" {
 		return nil, errors.New("objectstore: the directory is required")
@@ -77,10 +96,13 @@ func NewLocal(dir string) (*Local, error) {
 	if err := l.Check(context.Background()); err != nil {
 		return nil, err
 	}
+	if err := l.removeStaleTemp(); err != nil {
+		return nil, fmt.Errorf("objectstore: %w", err)
+	}
 	return l, nil
 }
 
-// Check reports whether the directory exists and the driver's own files can be written in it.
+// Check reports whether the directory exists and the directories inside it are there or can be created.
 func (l *Local) Check(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("objectstore: check %s: %w", l.dir, err)
@@ -90,16 +112,66 @@ func (l *Local) Check(ctx context.Context) error {
 		return fmt.Errorf("objectstore: check: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	for _, dir := range []string{localTemp, localTypes} {
-		if err := root.MkdirAll(filepath.FromSlash(dir), 0o750); err != nil {
+	for _, dir := range []string{localObjects, localMeta, localTemp} {
+		if err := root.Mkdir(dir, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("objectstore: check %s: %w", l.dir, err)
 		}
 	}
 	return nil
 }
 
-// Dir returns the directory's absolute path.
+// Dir returns the store's directory as an absolute path. The objects are in its subdirectory "objects".
 func (l *Local) Dir() string { return l.dir }
+
+func (l *Local) removeStaleTemp() error {
+	r, err := l.openRoots()
+	if err != nil {
+		return err
+	}
+	defer r.close()
+	entries, err := fs.ReadDir(r.temp.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > staleTemp {
+			_ = r.temp.Remove(entry.Name())
+		}
+	}
+	return nil
+}
+
+// localRoots are the three directories of a store, each opened as a root of its own.
+type localRoots struct {
+	objects, meta, temp *os.Root
+}
+
+func (l *Local) openRoots() (*localRoots, error) {
+	parent, err := os.OpenRoot(l.dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	r := &localRoots{}
+	for _, d := range []struct {
+		name string
+		root **os.Root
+	}{{localObjects, &r.objects}, {localMeta, &r.meta}, {localTemp, &r.temp}} {
+		if *d.root, err = parent.OpenRoot(d.name); err != nil {
+			r.close()
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+func (r *localRoots) close() {
+	for _, root := range []*os.Root{r.objects, r.meta, r.temp} {
+		if root != nil {
+			_ = root.Close()
+		}
+	}
+}
 
 // Put implements Store.
 func (l *Local) Put(ctx context.Context, key string, body io.ReadSeeker, contentType string) error {
@@ -108,7 +180,7 @@ func (l *Local) Put(ctx context.Context, key string, body io.ReadSeeker, content
 
 // PutWithOptions implements OptionsPutter. It verifies every checksum in opts.
 func (l *Local) PutWithOptions(ctx context.Context, key string, body io.ReadSeeker, opts PutOptions) error {
-	fail := func(err error) error { return fmt.Errorf("objectstore: put %q: %w", key, err) }
+	fail := func(err error) error { return fmt.Errorf("objectstore: put %q: %w", key, keyError(err)) }
 	name, err := localName(key)
 	if err != nil {
 		return fail(err)
@@ -119,41 +191,64 @@ func (l *Local) PutWithOptions(ctx context.Context, key string, body io.ReadSeek
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	root, err := os.OpenRoot(l.dir)
+	r, err := l.openRoots()
 	if err != nil {
 		return fail(err)
 	}
-	defer func() { _ = root.Close() }()
+	defer r.close()
 
-	content, err := writeTemp(ctx, root, body, opts)
+	content, err := writeTemp(ctx, r.temp, body, opts)
 	if err != nil {
 		return fail(err)
 	}
-	defer func() { _ = root.Remove(content) }() // fails once renamed
-	contentType, err := writeTemp(ctx, root, strings.NewReader(opts.ContentType), PutOptions{})
+	defer func() { _ = r.temp.Remove(content) }() // fails once renamed
+	contentType, err := writeTemp(ctx, r.temp, strings.NewReader(opts.ContentType), PutOptions{})
 	if err != nil {
 		return fail(err)
 	}
-	defer func() { _ = root.Remove(contentType) }()
+	defer func() { _ = r.temp.Remove(contentType) }()
 
-	if err := renameIntoPlace(root, contentType, typeName(name)); err != nil {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// The content goes first: if it can't be stored, nothing has changed. Its content type follows; were that to
+	// fail, the old one is removed, so the object reads as application/octet-stream rather than as another type.
+	if err := moveInto(r.temp, content, r.objects, name); err != nil {
 		return fail(err)
 	}
-	if err := renameIntoPlace(root, content, name); err != nil {
+	if err := storeType(r, contentType, name); err != nil {
+		_ = r.meta.Remove(name)
 		return fail(err)
 	}
 	return nil
 }
 
-// writeTemp writes body to a new temporary file and verifies the checksums in opts. It returns the file's name.
-func writeTemp(ctx context.Context, root *os.Root, body io.Reader, opts PutOptions) (_ string, err error) {
-	if err := root.MkdirAll(filepath.FromSlash(localTemp), 0o750); err != nil {
-		return "", err
+// storeType moves a content type into place, removing what is left in meta from objects that were deleted by
+// other means than Delete and are in the way.
+func storeType(r *localRoots, temp, name string) error {
+	if stat, err := r.meta.Lstat(name); err == nil && stat.IsDir() {
+		// The content types of objects below name, which can't exist: name is a file among the objects now.
+		if err := r.meta.RemoveAll(name); err != nil {
+			return err
+		}
 	}
+	for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
+		if stat, err := r.meta.Lstat(dir); err == nil && !stat.IsDir() {
+			// The content type of an object dir, which can't exist: dir is a directory among the objects now.
+			if err := r.meta.Remove(dir); err != nil {
+				return err
+			}
+		}
+	}
+	return moveInto(r.temp, temp, r.meta, name)
+}
+
+// writeTemp writes body to a new file in the root temp and verifies the checksums in opts. It returns the file's
+// name.
+func writeTemp(ctx context.Context, temp *os.Root, body io.Reader, opts PutOptions) (_ string, err error) {
 	random := make([]byte, 16)
 	_, _ = rand.Read(random)
-	name := filepath.Join(filepath.FromSlash(localTemp), hex.EncodeToString(random))
-	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	name := hex.EncodeToString(random)
+	f, err := temp.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", err
 	}
@@ -162,7 +257,7 @@ func writeTemp(ctx context.Context, root *os.Root, body io.Reader, opts PutOptio
 			err = closeErr
 		}
 		if err != nil {
-			_ = root.Remove(name)
+			_ = temp.Remove(name)
 		}
 	}()
 
@@ -195,21 +290,15 @@ func writeTemp(ctx context.Context, root *os.Root, body io.Reader, opts PutOptio
 	return name, nil
 }
 
-// renameIntoPlace moves a temporary file to name, creating the directories it needs. A concurrent Delete can
-// remove a directory that has just been created, because it is empty until the rename; then it is tried again.
-func renameIntoPlace(root *os.Root, temp, name string) error {
-	var err error
-	for range renameAttempts {
-		if dir := filepath.Dir(name); dir != "." {
-			if err = root.MkdirAll(dir, 0o750); err != nil {
-				return err
-			}
-		}
-		if err = root.Rename(temp, name); !errors.Is(err, fs.ErrNotExist) {
+// moveInto renames the file temp in the root from to name in the root to, creating the directories it needs.
+func moveInto(from *os.Root, temp string, to *os.Root, name string) error {
+	dir := filepath.Dir(name)
+	if dir != "." {
+		if err := to.MkdirAll(dir, 0o750); err != nil {
 			return err
 		}
 	}
-	return err
+	return renameBetween(from, temp, to, dir, filepath.Base(name))
 }
 
 // Get implements Store.
@@ -266,17 +355,20 @@ func (l *Local) open(ctx context.Context, key string) (*os.File, Info, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, Info{}, err
 	}
-	root, err := os.OpenRoot(l.dir)
+	r, err := l.openRoots()
 	if err != nil {
 		return nil, Info{}, err
 	}
-	defer func() { _ = root.Close() }()
-	f, err := root.Open(name)
+	defer r.close()
+
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	f, err := r.objects.Open(name)
 	if err != nil {
 		if isMissingFile(err) {
 			return nil, Info{}, ErrNotFound
 		}
-		return nil, Info{}, err
+		return nil, Info{}, keyError(err)
 	}
 	stat, err := f.Stat()
 	if err != nil {
@@ -288,18 +380,20 @@ func (l *Local) open(ctx context.Context, key string) (*os.File, Info, error) {
 		return nil, Info{}, ErrNotFound
 	}
 	info := Info{Size: stat.Size(), ContentType: defaultContentType, ModTime: stat.ModTime()}
-	if contentType, err := root.ReadFile(typeName(name)); err == nil {
+	if typeStat, err := r.meta.Stat(name); err == nil && typeStat.Mode().IsRegular() {
+		contentType, err := r.meta.ReadFile(name)
+		if err != nil {
+			_ = f.Close()
+			return nil, Info{}, err
+		}
 		info.ContentType = string(contentType)
-	} else if !isMissingFile(err) {
-		_ = f.Close()
-		return nil, Info{}, err
 	}
 	return f, info, nil
 }
 
 // Delete implements Store.
 func (l *Local) Delete(ctx context.Context, key string) error {
-	fail := func(err error) error { return fmt.Errorf("objectstore: delete %q: %w", key, err) }
+	fail := func(err error) error { return fmt.Errorf("objectstore: delete %q: %w", key, keyError(err)) }
 	name, err := localName(key)
 	if err != nil {
 		return fail(err)
@@ -307,32 +401,34 @@ func (l *Local) Delete(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	root, err := os.OpenRoot(l.dir)
+	r, err := l.openRoots()
 	if err != nil {
 		return fail(err)
 	}
-	defer func() { _ = root.Close() }()
-	for _, file := range []string{name, typeName(name)} {
-		stat, err := root.Lstat(file)
+	defer r.close()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, root := range []*os.Root{r.objects, r.meta} {
+		stat, err := root.Lstat(name)
 		if isMissingFile(err) || err == nil && stat.IsDir() { // a directory isn't an object
 			continue
 		}
 		if err != nil {
 			return fail(err)
 		}
-		if err := root.Remove(file); err != nil && !isMissingFile(err) {
+		if err := root.Remove(name); err != nil && !isMissingFile(err) {
 			return fail(err)
 		}
-		removeEmptyParents(root, file)
+		removeEmptyParents(root, name)
 	}
 	return nil
 }
 
-// removeEmptyParents removes the directories above name that are empty, up to the root or the driver's own
-// directory. Symbolic links aren't followed or removed.
+// removeEmptyParents removes the directories above name that are empty, up to the root. Symbolic links aren't
+// followed or removed.
 func removeEmptyParents(root *os.Root, name string) {
-	stop := map[string]bool{".": true, localMeta: true, filepath.FromSlash(localTypes): true}
-	for dir := filepath.Dir(name); !stop[dir]; dir = filepath.Dir(dir) {
+	for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
 		if stat, err := root.Lstat(dir); err != nil || !stat.IsDir() {
 			return
 		}
@@ -342,13 +438,10 @@ func removeEmptyParents(root *os.Root, name string) {
 	}
 }
 
-// localName returns the file name, relative to the root, of the object under key.
+// localName returns the file name, relative to the objects directory, of the object under key.
 func localName(key string) (string, error) {
 	if key == "." || !fs.ValidPath(key) {
 		return "", fmt.Errorf("%w: it must be a relative path without empty, \".\" or \"..\" elements", ErrInvalidKey)
-	}
-	if first, _, _ := strings.Cut(key, "/"); first == localMeta {
-		return "", fmt.Errorf("%w: %s is reserved", ErrInvalidKey, localMeta)
 	}
 	name, err := filepath.Localize(key)
 	if err != nil {
@@ -357,9 +450,12 @@ func localName(key string) (string, error) {
 	return name, nil
 }
 
-// typeName returns the name of the file that holds the content type of the object in the file name.
-func typeName(name string) string {
-	return filepath.Join(filepath.FromSlash(localTypes), name)
+// keyError marks an error about a name the file system can't hold as one about the key.
+func keyError(err error) error {
+	if errors.Is(err, syscall.ENAMETOOLONG) && !errors.Is(err, ErrInvalidKey) {
+		return fmt.Errorf("%w: %w", ErrInvalidKey, err)
+	}
+	return err
 }
 
 // isMissingFile reports an error for a file that doesn't exist, or for a path through something that isn't a

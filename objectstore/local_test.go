@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/zeyrie/gokit/objectstore"
 )
@@ -24,7 +26,7 @@ func newLocal(t *testing.T) *objectstore.Local {
 
 // TestLocalConformance runs the tests every driver has to pass.
 func TestLocalConformance(t *testing.T) {
-	conformance{store: newLocal(t), verifiesSHA256: true}.run(t)
+	conformance{store: newLocal(t), verifiesSHA256: true, rounds: 300}.run(t)
 }
 
 func TestNewLocal(t *testing.T) {
@@ -54,12 +56,12 @@ func TestNewLocal(t *testing.T) {
 func TestLocalObjectsArePlainFiles(t *testing.T) {
 	l := newLocal(t)
 	put(t, l, "videos/a.mp4", "movie", "video/mp4")
-	content, err := os.ReadFile(filepath.Join(l.Dir(), "videos", "a.mp4"))
+	content, err := os.ReadFile(filepath.Join(l.Dir(), "objects", "videos", "a.mp4"))
 	if err != nil || string(content) != "movie" {
 		t.Errorf("file holds %q, err = %v", content, err)
 	}
 	// A file put there by other means is an object too.
-	if err := os.WriteFile(filepath.Join(l.Dir(), "copied"), []byte("data"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(l.Dir(), "objects", "copied"), []byte("data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got, contentType := read(t, l, "copied"); got != "data" || contentType != "application/octet-stream" {
@@ -75,7 +77,7 @@ func TestLocalRejectsKeysOutsideTheDirectory(t *testing.T) {
 	}
 	for _, key := range []string{
 		"", ".", "..", "../escaped", "a/../../escaped", "a/../b", "/etc/passwd", "a//b", "a/", "./a",
-		".objectstore/types/x", ".objectstore",
+		"../meta/x", "../tmp/x", strings.Repeat("a", 300), "dir/" + strings.Repeat("ä", 300),
 	} {
 		for operation, err := range map[string]error{
 			"put":       l.Put(t.Context(), key, strings.NewReader("x"), "text/plain"),
@@ -102,10 +104,10 @@ func TestLocalSymlinksStayInside(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(l.Dir(), "dirlink")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(l.Dir(), "objects", "dirlink")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(secret, filepath.Join(l.Dir(), "filelink")); err != nil {
+	if err := os.Symlink(secret, filepath.Join(l.Dir(), "objects", "filelink")); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"dirlink/secret", "filelink"} {
@@ -134,7 +136,7 @@ func TestLocalSymlinksStayInside(t *testing.T) {
 
 	// A link to a file inside the directory works.
 	put(t, l, "target", "inside", "text/plain")
-	if err := os.Symlink("target", filepath.Join(l.Dir(), "insidelink")); err != nil {
+	if err := os.Symlink("target", filepath.Join(l.Dir(), "objects", "insidelink")); err != nil {
 		t.Fatal(err)
 	}
 	if content, _ := read(t, l, "insidelink"); content != "inside" {
@@ -155,7 +157,7 @@ func TestLocalLeavesNoTemporaryFiles(t *testing.T) {
 	if err := l.Put(ctx, "c", strings.NewReader("content"), "text/plain"); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled put: err = %v", err)
 	}
-	entries, err := os.ReadDir(filepath.Join(l.Dir(), ".objectstore", "tmp"))
+	entries, err := os.ReadDir(filepath.Join(l.Dir(), "tmp"))
 	if err != nil || len(entries) != 0 {
 		t.Errorf("temporary files: %v, err = %v", entries, err)
 	}
@@ -168,7 +170,7 @@ func TestLocalDeleteRemovesEmptyDirectories(t *testing.T) {
 	if err := l.Delete(t.Context(), "a/b/c"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(l.Dir(), "a", "b")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(l.Dir(), "objects", "a", "b")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a/b is still there: %v", err)
 	}
 	if err := l.Delete(t.Context(), "a/kept"); err != nil {
@@ -218,6 +220,134 @@ func TestLocalHonoursTheContext(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("%s: err = %v", operation, err)
 		}
+	}
+}
+
+// No key reaches the driver's own files, whatever its case or spelling: they aren't below the objects.
+func TestLocalBookkeepingIsUnreachable(t *testing.T) {
+	l := newLocal(t)
+	put(t, l, "k", "content", "text/plain")
+	keys := []string{"meta/k", "tmp", "objects/k"}
+	for _, prefix := range []string{".objectstore", ".OBJECTSTORE", ".objectſtore", ".ObjectStore", "META", "Meta", "TMP"} {
+		keys = append(keys, prefix+"/types/k", prefix+"/k", prefix+"/tmp", prefix)
+	}
+	for _, k := range keys {
+		if info, err := l.Stat(t.Context(), k); !errors.Is(err, objectstore.ErrNotFound) {
+			t.Errorf("stat %q: %+v, err = %v, want ErrNotFound", k, info, err)
+		}
+	}
+	// Writing and deleting under those keys leaves the object and its content type alone.
+	for _, k := range keys {
+		if err := l.Put(t.Context(), k+"/x", strings.NewReader("other"), "text/other"); err != nil {
+			t.Errorf("put %q: %v", k+"/x", err)
+		}
+		if err := l.Delete(t.Context(), k+"/x"); err != nil {
+			t.Errorf("delete %q: %v", k+"/x", err)
+		}
+		if err := l.Delete(t.Context(), k); err != nil {
+			t.Errorf("delete %q: %v", k, err)
+		}
+	}
+	if content, contentType := read(t, l, "k"); content != "content" || contentType != "text/plain" {
+		t.Errorf("the object became %q as %q", content, contentType)
+	}
+	entries, err := os.ReadDir(filepath.Join(l.Dir(), "tmp"))
+	if err != nil || len(entries) != 0 {
+		t.Errorf("temporary files: %v, err = %v", entries, err)
+	}
+}
+
+// caseInsensitive reports whether dir is on a file system that ignores case, as macOS's usually does.
+func caseInsensitive(t *testing.T, dir string) bool {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "CaseProbe"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(dir, "caseprobe"))
+	_ = os.Remove(filepath.Join(dir, "CaseProbe"))
+	return err == nil
+}
+
+// On a file system that ignores case, keys that differ only by case are one object, with one content type, even
+// when they are put at the same time.
+func TestLocalCaseVariantKeys(t *testing.T) {
+	l := newLocal(t)
+	if !caseInsensitive(t, l.Dir()) {
+		t.Skip("the file system distinguishes case")
+	}
+	put(t, l, "Videos/Clip", "first", "text/first")
+	put(t, l, "videos/clip", "second", "text/second")
+	if content, contentType := read(t, l, "VIDEOS/CLIP"); content != "second" || contentType != "text/second" {
+		t.Errorf("read %q as %q", content, contentType)
+	}
+	pairs := map[string]string{"text/a": "aaaa", "text/b": "bbbbbbbb"}
+	variants := map[string]string{"text/a": "Pair/Key", "text/b": "pair/KEY"}
+	for range 200 {
+		var wg sync.WaitGroup
+		for contentType, content := range pairs {
+			wg.Go(func() {
+				if err := l.Put(t.Context(), variants[contentType], strings.NewReader(content), contentType); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if content, contentType := read(t, l, "pair/key"); pairs[contentType] != content {
+			t.Fatalf("content %q with content type %q", content, contentType)
+		}
+	}
+	if err := l.Delete(t.Context(), "PAIR/key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Stat(t.Context(), "Pair/Key"); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Errorf("after deleting a variant: err = %v, want ErrNotFound", err)
+	}
+}
+
+// A Put whose content can't be stored leaves nothing behind that blocks later Puts.
+func TestLocalFailedPutLeavesNoContentType(t *testing.T) {
+	l := newLocal(t)
+	// A file put there by other means, without a content type, where the next Put needs a directory.
+	if err := os.WriteFile(filepath.Join(l.Dir(), "objects", "a"), []byte("copied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Put(t.Context(), "a/b", strings.NewReader("x"), "text/plain"); err == nil {
+		t.Fatal("put under a file: err = nil")
+	}
+	if _, contentType := read(t, l, "a"); contentType != "application/octet-stream" {
+		t.Errorf("the copied file has content type %q", contentType)
+	}
+	if err := l.Delete(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	put(t, l, "a", "flat", "text/flat")
+	if content, contentType := read(t, l, "a"); content != "flat" || contentType != "text/flat" {
+		t.Errorf("read %q as %q", content, contentType)
+	}
+}
+
+// Temporary files left by a process that ended mid-Put are removed once they are old.
+func TestNewLocalRemovesOldTemporaryFiles(t *testing.T) {
+	l := newLocal(t)
+	tmp := filepath.Join(l.Dir(), "tmp")
+	old, fresh := filepath.Join(tmp, "old"), filepath.Join(tmp, "fresh")
+	for _, name := range []string{old, fresh} {
+		if err := os.WriteFile(name, []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(old, long, long); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := objectstore.NewLocal(l.Dir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("old temporary file: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Errorf("fresh temporary file: %v", err)
 	}
 }
 

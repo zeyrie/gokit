@@ -6,9 +6,11 @@ import (
 	"crypto/md5" //nolint:gosec // Content-MD5 is part of the API under test
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -30,6 +32,8 @@ type conformance struct {
 	store fullStore
 	// verifiesSHA256 is false for a service that accepts a signed SHA-256 without checking the content against it.
 	verifiesSHA256 bool
+	// rounds is how often the concurrency tests repeat what they do.
+	rounds int
 }
 
 func (c conformance) run(t *testing.T) {
@@ -51,6 +55,8 @@ func (c conformance) run(t *testing.T) {
 		{"Checksums", c.testChecksums},
 		{"NestedKeys", testNestedKeys},
 		{"ConcurrentReplace", testConcurrentReplace},
+		{"PutDuringDelete", c.testPutDuringDelete},
+		{"ConcurrentPutPairs", c.testConcurrentPutPairs},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -398,4 +404,66 @@ func testConcurrentReplace(t *testing.T, s fullStore, key func(string) string) {
 		}
 	}
 	wg.Wait()
+}
+
+// Puts and Deletes of different keys under one prefix don't disturb each other, although on disk they create and
+// remove the same directories.
+func (c conformance) testPutDuringDelete(t *testing.T, s fullStore, key func(string) string) {
+	prefix := key("p") + "/q/"
+	var failures atomic.Int64
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Go(func() {
+			for i := range c.rounds {
+				k := fmt.Sprintf("%s%d-%d", prefix, g, i)
+				if err := s.Put(t.Context(), k, strings.NewReader("x"), "text/plain"); err != nil {
+					failures.Add(1)
+					t.Logf("put: %v", err)
+				}
+				if err := s.Delete(t.Context(), k); err != nil {
+					failures.Add(1)
+					t.Logf("delete: %v", err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if n := failures.Load(); n > 0 {
+		t.Errorf("%d of %d operations failed", n, 4*2*c.rounds)
+	}
+}
+
+// Content and content type are stored as a pair: after concurrent Puts of one key, and for every reader in the
+// meantime, they come from the same Put.
+func (c conformance) testConcurrentPutPairs(t *testing.T, s fullStore, key func(string) string) {
+	pairs := map[string]string{"text/a": "aaaa", "text/b": "bbbbbbbb"}
+	check := func(k, when string) {
+		object, err := s.Get(t.Context(), k)
+		if err != nil {
+			t.Errorf("%s: %v", when, err)
+			return
+		}
+		body, err := io.ReadAll(object.Body)
+		_ = object.Body.Close()
+		if err != nil {
+			t.Errorf("%s: %v", when, err)
+		} else if pairs[object.ContentType] != string(body) {
+			t.Errorf("%s: content %q with content type %q", when, body, object.ContentType)
+		}
+	}
+	for i := range c.rounds {
+		k := key(fmt.Sprintf("pair-%d", i))
+		put(t, s, k, pairs["text/a"], "text/a")
+		var wg sync.WaitGroup
+		for contentType, content := range pairs {
+			wg.Go(func() {
+				if err := s.Put(t.Context(), k, strings.NewReader(content), contentType); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Go(func() { check(k, "while putting") })
+		wg.Wait()
+		check(k, "after putting")
+	}
 }

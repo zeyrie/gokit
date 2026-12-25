@@ -35,6 +35,8 @@ PGTEST_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/postgres?sslmode=disable
 
 `pgtest` tests skip when `PGTEST_DATABASE_URL` isn't set. `objectstore` S3 tests skip without an S3 endpoint
 (`OBJECTSTORE_TEST_ENDPOINT`, `OBJECTSTORE_TEST_BUCKET`, `OBJECTSTORE_TEST_ACCESS_KEY_ID`,
-`OBJECTSTORE_TEST_SECRET_ACCESS_KEY`); its local driver runs the same conformance tests without one.
+`OBJECTSTORE_TEST_SECRET_ACCESS_KEY`); its local driver runs the same conformance tests without one. Set
+`OBJECTSTORE_TEST_VERIFIES_SHA256=false` for a service that accepts a signed SHA-256 without checking the content
+against it, so the conformance tests skip the SHA-256 mismatch cases.
 
 History: these packages started in Crowzex's `pkg/` and were moved here with their history.

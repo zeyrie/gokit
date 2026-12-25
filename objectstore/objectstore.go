@@ -32,8 +32,9 @@
 //
 // # Drivers
 //
-// S3 talks to an S3-compatible service. Local keeps objects as files in a directory and behaves the same way for
-// every operation, so development and tests need no service; it is not meant for production.
+// S3 talks to an S3-compatible service. Local keeps objects as files in a directory with the same semantics for
+// every operation, so development and tests need no service; its keys are file paths, which differs from S3 in
+// ways its documentation lists. It is not meant for production.
 package objectstore
 
 import (
@@ -55,8 +56,8 @@ var ErrRangeNotSatisfiable = errors.New("range not satisfiable")
 // PutOptions. Nothing is stored then; an object already under the key stays as it was.
 var ErrChecksumMismatch = errors.New("checksum mismatch")
 
-// ErrInvalidKey is wrapped by Local's errors for keys it can't store as a file: see Local. S3 passes keys on to
-// the service unchanged.
+// ErrInvalidKey is wrapped by Local's errors for keys it can't store as a file, e.g. "../a" or one with an element
+// longer than the file system allows: see Local. S3 passes keys on to the service unchanged.
 var ErrInvalidKey = errors.New("invalid key")
 
 // ToEnd is the length to give GetRange to read from the offset to the end of the object.
@@ -152,10 +153,11 @@ func (o PutOptions) validate() error {
 // RangeReader reads part of an object. S3 and Local implement it.
 type RangeReader interface {
 	// GetRange opens length bytes of the object under key, starting at offset (0 is the first byte), or the
-	// rest of the object when length is ToEnd. Only what is asked for is read. A range that runs past the end is
-	// cut short. The error wraps ErrNotFound if there is no object, and is a *RangeError if offset is at or past
-	// the end (for an empty object, always). A negative offset, a zero length or a negative length other than
-	// ToEnd is a mistake, reported with an error that wraps neither.
+	// rest of the object when length is ToEnd. Only the range is fetched, unless a service ignores ranges: then
+	// S3 reads and discards the bytes before the offset. A range that runs past the end is cut short; the body
+	// never has more than Section.Length bytes. The error wraps ErrNotFound if there is no object, and is a
+	// *RangeError if offset is at or past the end (for an empty object, always). A negative offset, a zero
+	// length or a negative length other than ToEnd is a mistake, reported with an error that wraps neither.
 	//
 	// Ranges counted from the end ("the last 500 bytes") need the size first: get it from Stat.
 	GetRange(ctx context.Context, key string, offset, length int64) (Section, error)

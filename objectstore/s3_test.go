@@ -52,7 +52,9 @@ func newS3(t *testing.T, opts objectstore.S3Options) *objectstore.S3 {
 
 // TestS3Conformance runs the tests every driver has to pass.
 func TestS3Conformance(t *testing.T) {
-	conformance{store: newS3(t, testOptions(t)), verifiesSHA256: true}.run(t)
+	// Set OBJECTSTORE_TEST_VERIFIES_SHA256=false for a service that accepts a signed SHA-256 without checking it.
+	verifies := os.Getenv("OBJECTSTORE_TEST_VERIFIES_SHA256") != "false"
+	conformance{store: newS3(t, testOptions(t)), verifiesSHA256: verifies, rounds: 20}.run(t)
 }
 
 func TestS3Check(t *testing.T) {
@@ -243,6 +245,12 @@ func TestS3SendsTheRange(t *testing.T) {
 	var got string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Get("Range")
+		if got == "bytes=5-5" {
+			w.Header().Set("Content-Range", "bytes 5-5/10")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, "5")
+			return
+		}
 		w.Header().Set("Content-Range", "bytes 5-9/10")
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = io.WriteString(w, "56789")
@@ -317,6 +325,89 @@ func TestS3UnsatisfiableRange(t *testing.T) {
 			t.Errorf("Content-Range sent: %v: requests %v", withHeader, requests)
 		}
 	}
+}
+
+// A 206 answer must be the range asked for, or less of it at the end of the object.
+func TestS3RejectsAWrongPartialAnswer(t *testing.T) {
+	tests := []struct {
+		name           string
+		offset, length int64
+		contentRange   string
+		contentLength  string // empty for none
+		body           string
+	}{
+		{"another first byte", 2, 2, "bytes 0-1/10", "2", "01"},
+		{"more than asked", 0, 2, "bytes 0-9/10", "10", "0123456789"},
+		{"content length too short", 0, 4, "bytes 0-3/10", "2", "01"},
+		{"content length too long", 0, 2, "bytes 0-1/10", "4", "0123"},
+		{"no such range", 0, 2, "bytes 5-1/10", "2", "01"},
+	}
+	for _, tt := range tests {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Range", tt.contentRange)
+			w.Header().Set("Content-Length", tt.contentLength)
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, tt.body)
+		}))
+		section, err := newS3(t, localOptions(server.URL)).GetRange(t.Context(), "key", tt.offset, tt.length)
+		if err == nil {
+			_ = section.Body.Close()
+		}
+		server.Close()
+		if err == nil || errors.Is(err, objectstore.ErrRangeNotSatisfiable) || errors.Is(err, objectstore.ErrNotFound) {
+			t.Errorf("%s: err = %v, want an error about the answer", tt.name, err)
+		}
+	}
+}
+
+// Without a Content-Length, the body is still cut at the length of the range.
+func TestS3BoundsThePartialBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-1/10")
+		w.WriteHeader(http.StatusPartialContent)
+		_ = http.NewResponseController(w).Flush() // no Content-Length: the body is chunked
+		_, _ = io.WriteString(w, "0123456789")
+	}))
+	defer server.Close()
+	section, err := newS3(t, localOptions(server.URL)).GetRange(t.Context(), "key", 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = section.Body.Close() }()
+	if body, err := io.ReadAll(section.Body); err != nil || string(body) != "01" || section.Length != 2 {
+		t.Errorf("read %q, length %d, err = %v", body, section.Length, err)
+	}
+}
+
+// A service that ignores the range and doesn't say how long the object is can't be answered with a range.
+func TestS3IgnoredRangeWithoutLength(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.WriteString(w, "0123456789")
+	}))
+	defer server.Close()
+	section, err := newS3(t, localOptions(server.URL)).GetRange(t.Context(), "key", 3, 2)
+	if err == nil {
+		_ = section.Body.Close()
+	}
+	if err == nil || errors.Is(err, objectstore.ErrRangeNotSatisfiable) || errors.Is(err, objectstore.ErrNotFound) {
+		t.Errorf("err = %v, want an error about the unknown length", err)
+	}
+}
+
+func TestS3ErrorsHideAQuotedContentRange(t *testing.T) {
+	opts := localOptions("")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Range", "bytes "+opts.SecretAccessKey)
+		w.WriteHeader(http.StatusPartialContent)
+	}))
+	defer server.Close()
+	opts.Endpoint = server.URL
+	section, err := newS3(t, opts).GetRange(t.Context(), "key", 0, 2)
+	if err == nil {
+		_ = section.Body.Close()
+	}
+	assertFailsSafely(t, "get range", err, opts)
 }
 
 func TestS3SendsChecksums(t *testing.T) {
