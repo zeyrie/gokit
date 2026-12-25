@@ -15,6 +15,7 @@ go get github.com/zeyrie/gokit@latest
 | [`ids`](ids) | ID generation behind an interface, for deterministic tests |
 | [`mail`](mail) | Transactional email through drivers: OpenShip, SMTP, or the log (development) |
 | [`objectstore`](objectstore) | Files under string keys in S3 or any S3-compatible service |
+| [`order`](order) | Keys for an order that people choose: moving one item writes one key, and keys stay short as lists grow |
 | [`page`](page) | Keyset pagination with opaque, sealed cursors |
 | [`pgtest`](pgtest) | A fresh, fully migrated PostgreSQL database for every test |
 | [`ratelimit`](ratelimit) | Limits per key with bounded memory and an injectable clock |
