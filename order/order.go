@@ -3,8 +3,9 @@
 //
 // A key is a short text that sorts by its bytes (in PostgreSQL, a text column with COLLATE "C"). Between returns a key
 // that sorts between two others, so a moved item gets a key between its new neighbours and nothing else changes. There
-// is always room: keys get longer when they have to, by about one character for every six items added at the same
-// place.
+// is always room: keys get longer when they have to, by about one character for every five or six items added at the
+// same place. Adding at the end of the list counts as the same place, so a list that only ever grows at its end gets
+// keys of about n/5 characters for n items.
 //
 //	first, _ := order.Between("", "")      // the only item
 //	last, _ := order.Between(first, "")    // after it
