@@ -76,3 +76,22 @@ func TestAppendingGrowsSlowly(t *testing.T) {
 		t.Errorf("after 300 appends a key has %d characters", len(key))
 	}
 }
+
+// FuzzBetween checks that any input gives either ErrInvalid or a valid key strictly between the two, and never panics.
+func FuzzBetween(f *testing.F) {
+	for _, seed := range [][2]string{{"", ""}, {"V", ""}, {"", "V"}, {"V", "V1"}, {"", "01"}, {"Az", "B"}, {"A0", ""}, {"B", "A"}} {
+		f.Add(seed[0], seed[1])
+	}
+	f.Fuzz(func(t *testing.T, before, after string) {
+		got, err := order.Between(before, after)
+		if err != nil {
+			if !errors.Is(err, order.ErrInvalid) {
+				t.Fatalf("Between(%q, %q): %v, want ErrInvalid", before, after, err)
+			}
+			return
+		}
+		if order.Validate(got) != nil || got <= before || (after != "" && got >= after) {
+			t.Fatalf("Between(%q, %q) = %q", before, after, got)
+		}
+	})
+}
