@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zeyrie/crowzex/pkg/clock"
-	"github.com/zeyrie/crowzex/pkg/ratelimit"
+	"github.com/zeyrie/gokit/clock"
+	"github.com/zeyrie/gokit/ratelimit"
 )
 
 // perMinute refills one token a minute, up to three.

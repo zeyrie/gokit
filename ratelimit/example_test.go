@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/zeyrie/crowzex/pkg/clock"
-	"github.com/zeyrie/crowzex/pkg/ratelimit"
+	"github.com/zeyrie/gokit/clock"
+	"github.com/zeyrie/gokit/ratelimit"
 )
 
 func Example() {

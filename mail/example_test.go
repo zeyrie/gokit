@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing/fstest"
 
-	"github.com/zeyrie/crowzex/pkg/mail"
+	"github.com/zeyrie/gokit/mail"
 )
 
 // Render a message from templates and send it. The log driver stands in for a real provider.

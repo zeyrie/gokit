@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zeyrie/crowzex/pkg/page"
+	"github.com/zeyrie/gokit/page"
 )
 
 type key struct {

@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/zeyrie/crowzex/pkg/mail"
+	"github.com/zeyrie/gokit/mail"
 )
 
 func TestLogWritesTheMessage(t *testing.T) {

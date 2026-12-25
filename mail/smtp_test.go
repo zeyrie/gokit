@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zeyrie/crowzex/pkg/mail"
+	"github.com/zeyrie/gokit/mail"
 )
 
 var (

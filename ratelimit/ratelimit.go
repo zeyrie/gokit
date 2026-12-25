@@ -47,7 +47,7 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/zeyrie/crowzex/pkg/clock"
+	"github.com/zeyrie/gokit/clock"
 )
 
 // DefaultMaxKeys is the number of keys a Limiter tracks at once unless WithMaxKeys says otherwise.

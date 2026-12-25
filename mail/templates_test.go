@@ -5,7 +5,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/zeyrie/crowzex/pkg/mail"
+	"github.com/zeyrie/gokit/mail"
 )
 
 func files(contents map[string]string) fs.FS {

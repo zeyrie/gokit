@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zeyrie/crowzex/pkg/clock"
-	"github.com/zeyrie/crowzex/pkg/ratelimit"
+	"github.com/zeyrie/gokit/clock"
+	"github.com/zeyrie/gokit/ratelimit"
 )
 
 // slowRefill keeps a used key tracked for ten hours, so a limiter that is full stays full during a test.

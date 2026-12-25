@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zeyrie/crowzex/pkg/mail"
+	"github.com/zeyrie/gokit/mail"
 )
 
 const testKey = "not-a-real-key"

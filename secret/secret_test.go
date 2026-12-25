@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zeyrie/crowzex/pkg/secret"
+	"github.com/zeyrie/gokit/secret"
 )
 
 func TestNewEncodesTheRandomBytes(t *testing.T) {

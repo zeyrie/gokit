@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/zeyrie/crowzex/pkg/ids"
+	"github.com/zeyrie/gokit/ids"
 )
 
 func TestV7IsUniqueAndOrdered(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/zeyrie/crowzex/pkg/humamcp"
+	"github.com/zeyrie/gokit/humamcp"
 )
 
 type greetInput struct {

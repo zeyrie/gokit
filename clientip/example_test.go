@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 
-	"github.com/zeyrie/crowzex/pkg/clientip"
+	"github.com/zeyrie/gokit/clientip"
 )
 
 func Example() {

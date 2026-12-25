@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zeyrie/crowzex/pkg/clock"
+	"github.com/zeyrie/gokit/clock"
 )
 
 func TestSystemIsUTCMicroseconds(t *testing.T) {

@@ -1,0 +1,42 @@
+version: "2"
+
+linters:
+  enable:
+    - bodyclose
+    - depguard
+    - errorlint
+    - gocritic
+    - gosec
+    - misspell
+    - noctx
+    - revive
+    - sqlclosecheck
+    - unconvert
+    - usestdlibvars
+  settings:
+    depguard:
+      rules:
+        # Rate limiting goes through ratelimit, which bounds memory and takes its clock from the caller.
+        rate-only-in-ratelimit:
+          files:
+            - $all
+            - "!**/ratelimit/*.go"
+          deny:
+            - pkg: golang.org/x/time
+              desc: use github.com/zeyrie/gokit/ratelimit instead
+    gosec:
+      excludes:
+        - G104 # unchecked errors are covered by errcheck
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [gosec, noctx]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/zeyrie/gokit

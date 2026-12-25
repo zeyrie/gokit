@@ -1,0 +1,37 @@
+# gokit
+
+Small, tested Go libraries shared by my projects. Each package stands on its own, as if it were its own
+open-source library: no app code, no app-specific assumptions.
+
+```
+go get github.com/zeyrie/gokit@latest
+```
+
+| Package | What it does |
+|---|---|
+| [`clientip`](clientip) | Finds the real client IP of an HTTP request behind trusted proxies |
+| [`clock`](clock) | The current time behind an interface, for deterministic tests |
+| [`humamcp`](humamcp) | Serves a Huma API as an MCP server: every operation becomes a tool, run through the API's own handler |
+| [`ids`](ids) | ID generation behind an interface, for deterministic tests |
+| [`mail`](mail) | Transactional email through drivers: OpenShip, SMTP, or the log (development) |
+| [`objectstore`](objectstore) | Files under string keys in S3 or any S3-compatible service |
+| [`page`](page) | Keyset pagination with opaque, sealed cursors |
+| [`pgtest`](pgtest) | A fresh, fully migrated PostgreSQL database for every test |
+| [`ratelimit`](ratelimit) | Limits per key with bounded memory and an injectable clock |
+| [`secret`](secret) | Random secrets (tokens, emailed links, cookies) and the hashes to store |
+
+## Versioning
+
+Semver tags (`v0.x.y` until the APIs settle). Breaking changes bump the minor version while on `v0`, and are
+listed in the tag message.
+
+## Development
+
+```
+golangci-lint run ./...
+PGTEST_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/postgres?sslmode=disable go test -race ./...
+```
+
+`pgtest` tests skip when `PGTEST_DATABASE_URL` isn't set. `objectstore` S3 tests skip without an S3 endpoint.
+
+History: these packages started in Crowzex's `pkg/` and were moved here with their history.

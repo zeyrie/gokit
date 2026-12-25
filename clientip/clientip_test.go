@@ -6,7 +6,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/zeyrie/crowzex/pkg/clientip"
+	"github.com/zeyrie/gokit/clientip"
 )
 
 func TestClientIP(t *testing.T) {

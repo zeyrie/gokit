@@ -14,7 +14,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zeyrie/crowzex/pkg/objectstore"
+	"github.com/zeyrie/gokit/objectstore"
 )
 
 // The integration tests need an S3-compatible service with a bucket they may write to. They are skipped unless

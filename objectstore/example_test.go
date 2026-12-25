@@ -3,7 +3,7 @@ package objectstore_test
 import (
 	"fmt"
 
-	"github.com/zeyrie/crowzex/pkg/objectstore"
+	"github.com/zeyrie/gokit/objectstore"
 )
 
 func ExampleNewS3() {

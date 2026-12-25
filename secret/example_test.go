@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 
-	"github.com/zeyrie/crowzex/pkg/secret"
+	"github.com/zeyrie/gokit/secret"
 )
 
 func Example() {

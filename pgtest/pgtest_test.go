@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/zeyrie/crowzex/pkg/pgtest"
+	"github.com/zeyrie/gokit/pgtest"
 )
 
 // PGTEST_DATABASE_URL points at a Postgres role that may create databases; the tests skip without it.
