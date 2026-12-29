@@ -17,8 +17,7 @@ const maxDepth = 8
 
 // Split splits a Markdown text into blocks. It never fails: every text is Markdown.
 //
-// Blocks, their separators and the Doc's Lead are slices of the text, so Join gives the text back byte for byte,
-// except whitespace that only nests (see the package documentation).
+// Blocks, their separators and the Doc's Lead are slices of the text, so Join gives the text back byte for byte.
 func Split(markdown string) Doc {
 	s := newSplitter(markdown)
 	s.siblings(s.topEntries(), len(s.starts), -1, 0)
@@ -451,10 +450,11 @@ func (s *splitter) doc() Doc {
 	return Doc{Lead: s.src[:s.lineStart(s.spans[0][0])], Blocks: s.blocks}
 }
 
-// frontMatterEnd is the line after a front matter block (first line exactly ---, closed by a later line exactly ---
-// or ...), or 0 when the text has none.
+// frontMatterEnd is the line after a front matter block, or 0 when the text has none. Front matter opens with a
+// first line exactly --- followed by a line that isn't blank, and the first later line exactly --- or ... closes
+// it.
 func (s *splitter) frontMatterEnd() int {
-	if len(s.starts) < 2 || strings.TrimSuffix(s.line(0), "\r") != "---" {
+	if len(s.starts) < 2 || strings.TrimSuffix(s.line(0), "\r") != "---" || s.blank(1) {
 		return 0
 	}
 	for i := 1; i < len(s.starts); i++ {

@@ -23,6 +23,7 @@ func TestSplitJoinSplit(t *testing.T) {
 		if joined != src {
 			t.Fatalf("document %d: Join(Split(s)) differs\ndocument: %q\njoined:   %q\nblocks:\n%s", i, src, joined, describe(first.Blocks))
 		}
+		// This follows from the check above; it stays as a guard should exactness ever be relaxed.
 		if again := Split(joined); !reflect.DeepEqual(again, first) {
 			t.Fatalf("document %d: Split(Join(Split(s))) differs from Split(s)\ndocument: %q", i, src)
 		}

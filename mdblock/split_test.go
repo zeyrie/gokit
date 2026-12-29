@@ -71,6 +71,17 @@ func TestSplitKinds(t *testing.T) {
 			[]Block{top(Raw, "---\nkey: value\n..."), top(Rule, "---")},
 		},
 		{"a rule without a closing line isn't front matter", "---\n\ntext\n", []Block{top(Rule, "---"), top(Paragraph, "text")}},
+		{
+			"a blank line after the opening line makes it a rule",
+			"---\n\nIntro text.\n\n---\n",
+			[]Block{top(Rule, "---"), top(Paragraph, "Intro text."), top(Rule, "---")},
+		},
+		{
+			// Without front matter, these lines would be a rule and a setext heading.
+			"the closing line closes front matter where it would underline a setext heading",
+			"---\nTitle\n---\n\nBody\n",
+			[]Block{top(Raw, "---\nTitle\n---"), top(Paragraph, "Body")},
+		},
 		{"table without body rows", "| a | b |\n|---|:-:|\n", []Block{top(Table, "| a | b |\n|---|:-:|")}},
 		{
 			"table with three body rows",

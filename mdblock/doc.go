@@ -22,9 +22,15 @@
 // A nested block's Markdown is relative to its parent: the indentation that its place in the parent adds (its
 // Indent, on top of its parent's) is removed from each of its lines; whitespace-only lines stay as they are.
 //
-// Front matter is a document whose first line is exactly --- and that has a later line exactly --- or ...: those
-// lines are one Raw block. (A document that starts with a thematic break and has another one later is read as
-// front matter too.)
+// Front matter is a document whose first line is exactly ---, whose second line isn't blank, and that has a later
+// line exactly --- or ...: those lines, through the first such later line, are one Raw block. That closing line
+// closes it even where Markdown would read it as a setext underline or a rule. (So a document that starts with a
+// thematic break directly followed by text, and has another such line later, is read as front matter too; with a
+// blank line after the opening ---, it is a rule.)
+//
+// A block's text is a slice of the document, and is parsed in it. Where no blank line separates two blocks (text
+// right after a link reference definition, a table right after a paragraph), a block's Markdown may parse
+// differently when read on its own than it does in place. Join is exact all the same.
 //
 // # The byte-for-byte rule
 //
