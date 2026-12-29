@@ -1,0 +1,2 @@
+go test fuzz v1
+string("*\n\t * 0\n0\n\t\t * 0\n0\n\t  # 00000")

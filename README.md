@@ -14,6 +14,7 @@ go get github.com/zeyrie/gokit@latest
 | [`humamcp`](humamcp) | Serves a Huma API as an MCP server: every operation becomes a tool, run through the API's own handler |
 | [`ids`](ids) | ID generation behind an interface, for deterministic tests |
 | [`mail`](mail) | Transactional email through drivers: OpenShip, SMTP, or the log (development) |
+| [`mdblock`](mdblock) | Splits Markdown into blocks (nested list items, table rows) and joins them back byte for byte; matches edited blocks to old ones |
 | [`objectstore`](objectstore) | Files under string keys in S3 or any S3-compatible service, or in a local directory for development and tests; ranged reads, stat and upload checksums |
 | [`order`](order) | Keys for an order that people choose: moving one item writes one key, and keys stay short as lists grow |
 | [`page`](page) | Keyset pagination with opaque, sealed cursors |
