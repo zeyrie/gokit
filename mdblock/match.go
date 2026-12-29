@@ -1,12 +1,16 @@
 package mdblock
 
-import "math"
+// maxCells bounds the table of step 2 of Match: 4 Mi cells of 2 bytes (8 MB), which covers 2 000 × 2 000 blocks.
+const maxCells = 4 << 20
 
 // Pair says which old block an edited block keeps, if any.
+//
+// Only Kind and Markdown decide a pair and whether it changed. A caller always takes Indent, Separator, Parent and
+// Depth from the new Split: a block that moved to another depth, or whose separator changed, still pairs unchanged.
 type Pair struct {
 	// Old is the index of the block in old that the edited block keeps, or -1: a new block.
 	Old int
-	// Changed says, when Old >= 0, that the Markdown (or kind) differs, so the block needs a new version.
+	// Changed says, when Old >= 0, that the Markdown differs, so the block needs a new version.
 	Changed bool
 }
 
@@ -16,7 +20,7 @@ type Pair struct {
 //
 // Match works in three steps:
 //
-//  1. The common prefix and suffix of blocks equal in Kind, Markdown and Depth pair unchanged.
+//  1. The common prefix and suffix of blocks equal in Kind and Markdown pair unchanged.
 //  2. In the middle, a longest common subsequence of blocks equal in Kind and Markdown pairs unchanged. When
 //     several exist, Match takes the one that a walk from the start finds when it skips an old block before an
 //     edited one on ties; so when two blocks swap places, the one that moved up keeps its pair and the other one
@@ -25,10 +29,13 @@ type Pair struct {
 //     order where their kinds are equal, greedily from the start of the gap: each edited block takes the next old
 //     block of its kind. These pairs are Changed (unless their Markdown happens to be equal).
 //
-// Every other block of edited is new (Old -1). The result depends only on the inputs.
+// Every other block of edited is new (Old -1). The result depends only on the inputs. Only Kind and Markdown are
+// compared (see Pair).
 //
-// Step 2 keeps a table of len(middle of old) × len(middle of edited) 16-bit lengths: 8 MB for 2 000 blocks on each
-// side, which is the size Match is meant for. A middle with more than 65 535 blocks on both sides skips step 2.
+// Step 2 keeps a table of len(middle of old) × len(middle of edited) 16-bit lengths, at most 4 Mi cells (8 MB),
+// which covers 2 000 blocks on each side. When the middles are larger than that, Match skips step 2 and pairs the
+// whole middle with step 3 alone: in order, by kind, so unchanged blocks there may pair as Changed or as new. Step 3
+// takes time linear in the size of the gap.
 func Match(old, edited []Block) []Pair {
 	pairs := make([]Pair, len(edited))
 	for i := range pairs {
@@ -56,29 +63,45 @@ func Match(old, edited []Block) []Pair {
 	return pairs
 }
 
-// sameBlock is the equality of the trimmed prefix and suffix.
+// sameBlock is the equality of steps 1 and 2: Kind and Markdown.
 func sameBlock(a, b Block) bool {
-	return a.Kind == b.Kind && a.Depth == b.Depth && a.Markdown == b.Markdown
+	return a.Kind == b.Kind && a.Markdown == b.Markdown
 }
 
-// pairByKind pairs old[oFrom:oTo] and edited[nFrom:nTo] in order where their kinds are equal.
+// pairByKind pairs old[oFrom:oTo] and edited[nFrom:nTo] in order where their kinds are equal: each edited block
+// takes the next old block of its kind after the last one taken.
 func pairByKind(old, edited []Block, pairs []Pair, oFrom, oTo, nFrom, nTo int) {
-	o := oFrom
+	if oFrom >= oTo || nFrom >= nTo {
+		return
+	}
+	byKind := make(map[Kind][]int) // the old blocks of each kind, in order
+	for k := oFrom; k < oTo; k++ {
+		byKind[old[k].Kind] = append(byKind[old[k].Kind], k)
+	}
+	next := make(map[Kind]int) // the first unused position in byKind[kind]
+	o := oFrom                 // old blocks before o can't be taken any more
 	for n := nFrom; n < nTo && o < oTo; n++ {
-		for k := o; k < oTo; k++ {
-			if old[k].Kind == edited[n].Kind {
-				pairs[n] = Pair{Old: k, Changed: old[k].Markdown != edited[n].Markdown}
-				o = k + 1
-				break
-			}
+		kind := edited[n].Kind
+		idx, i := byKind[kind], next[kind]
+		for i < len(idx) && idx[i] < o {
+			i++
 		}
+		next[kind] = i
+		if i == len(idx) {
+			continue
+		}
+		k := idx[i]
+		pairs[n] = Pair{Old: k, Changed: old[k].Markdown != edited[n].Markdown}
+		o = k + 1
+		next[kind] = i + 1
 	}
 }
 
 // lcs is a longest common subsequence of a and b by Kind and Markdown, as index pairs in increasing order.
 func lcs(a, b []Block) [][2]int {
 	n, m := len(a), len(b)
-	if n == 0 || m == 0 || min(n, m) > math.MaxUint16 {
+	// Within maxCells, min(n, m) <= 2 048, so the lengths fit in 16 bits.
+	if n == 0 || m == 0 || n > maxCells/m {
 		return nil
 	}
 	ka, kb := keys(a, b)

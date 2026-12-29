@@ -48,6 +48,17 @@ func TestMatch(t *testing.T) {
 			[]Pair{same(0), changed(1), same(2)},
 		},
 		{
+			// Only Kind and Markdown count: the caller takes Indent, Parent and Depth from the new Split.
+			"a nested item re-indented",
+			"- a\n  - b\n", "- a\n    - b\n",
+			[]Pair{same(0), same(1)},
+		},
+		{
+			"a block that moved to another depth",
+			"- a\n- b\n", "- a\n  - b\n",
+			[]Pair{same(0), same(1)},
+		},
+		{
 			"whole rewrite with different kinds",
 			base, "- one\n- two\n\n> quote\n\n***\n",
 			[]Pair{added, added, added, added},
@@ -112,6 +123,37 @@ func TestMatchLarge(t *testing.T) {
 	}
 	if kept == 0 {
 		t.Error("no block kept its pair")
+	}
+}
+
+func TestMatchOverBudget(t *testing.T) {
+	// 10 000 × 10 000 middles are over the table's budget: Match pairs them in order by kind, without the table.
+	const n = 10000
+	kinds := []Kind{Paragraph, Heading, ListItem, Code}
+	old, edited := make([]Block, n), make([]Block, n)
+	for i := range old {
+		old[i] = Block{Kind: kinds[i%len(kinds)], Markdown: "old " + strconv.Itoa(i), Parent: -1}
+		edited[i] = Block{Kind: kinds[(i+1)%len(kinds)], Markdown: "new " + strconv.Itoa(i), Parent: -1}
+	}
+	edited[n/2].Markdown = old[n/2+1].Markdown // equal, but past the budget it isn't looked for
+
+	start := time.Now()
+	pairs := Match(old, edited)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Match of 10 000 × 10 000 blocks took %v, want under a second", elapsed)
+	}
+	// edited[i] has the kind of old[i+1], so in order by kind each takes the next one; the last finds none.
+	for i, p := range pairs {
+		want := Pair{Old: i + 1, Changed: true}
+		if i == n/2 {
+			want.Changed = false
+		}
+		if i == n-1 {
+			want = Pair{Old: -1}
+		}
+		if p != want {
+			t.Fatalf("pair %d = %+v, want %+v", i, p, want)
+		}
 	}
 }
 
