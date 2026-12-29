@@ -15,11 +15,12 @@
 //   - Lists have no block of their own: each item is a ListItem block, and the items of a list nested in an item
 //     are that item's children, up to 8 levels deep. An item keeps its nested lists in its own text instead when
 //     something other than a list follows them in the item, when the nested list starts on the item's first line
-//     ("- - a"), or below the 8th level.
+//     ("- - a"), below the 8th level, or when a line in them doesn't start with its block's indentation (a lazy
+//     continuation line, or tabs where the item's first line has spaces).
 //   - A Table block holds the header and delimiter rows; each body row is a TableRow child.
 //
 // A nested block's Markdown is relative to its parent: the indentation that its place in the parent adds (its
-// Indent, on top of its parent's) is removed from each of its lines.
+// Indent, on top of its parent's) is removed from each of its lines; whitespace-only lines stay as they are.
 //
 // Front matter is a document whose first line is exactly --- and that has a later line exactly --- or ...: those
 // lines are one Raw block. (A document that starts with a thematic break and has another one later is read as
@@ -28,14 +29,8 @@
 // # The byte-for-byte rule
 //
 // Blocks cover whole lines. Each block's Separator holds the exact whitespace after it, up to the next block, and
-// the Doc's Lead holds the blank lines before the first one; no other text is ever left out of a block. So
-// Join(Split(s)) == s for every s, \r\n line endings, trailing spaces and a missing final newline included, with one
-// exception: whitespace that only nests, inside nested blocks, comes back normalised.
-//
-//   - Lazy continuation lines of a nested item (with less indentation than the item) come back indented.
-//   - A line indented with other whitespace than the item's first line (tabs instead of spaces) comes back with the
-//     first line's indentation.
-//   - Spaces on blank lines inside a nested block are dropped (a \r stays).
-//
-// Each of these renders the same, and Split of the result gives the same blocks.
+// the Doc's Lead holds the blank lines before the first one; no other text is ever left out of a block. A nested
+// block is split off only when each of its lines starts with its indentation, so that Join can put it back. So
+// Join(Split(s)) == s for every s, \r\n line endings, tabs, trailing spaces, whitespace-only lines and a missing
+// final newline included.
 package mdblock

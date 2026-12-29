@@ -45,7 +45,8 @@ type Block struct {
 	// Kind is what the block is.
 	Kind Kind
 	// Markdown is the block's own text, relative to its parent: the indentation that its position in the parent
-	// adds is removed from each line. It has no trailing newline; a line ending in \r\n keeps its \r.
+	// adds is removed from each line that isn't whitespace only. It has no trailing newline; a line ending in \r\n
+	// keeps its \r.
 	Markdown string
 	// Indent is, for nested blocks, what the parent's position adds before each line, relative to the parent;
 	// "" at depth 0 and for table rows.

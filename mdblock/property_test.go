@@ -7,44 +7,42 @@ import (
 	"testing"
 )
 
-// TestSplitJoinSplit checks, for generated documents, that Split of the joined text gives the same blocks, and
-// that documents without exception whitespace (see the package documentation) join back byte for byte.
+// TestSplitJoinSplit checks, for generated documents, that Join gives the text back byte for byte and that Split
+// of the joined text gives the same blocks.
 func TestSplitJoinSplit(t *testing.T) {
 	r := rand.New(rand.NewPCG(114, 2026))
-	exceptions := 0
+	uneven := 0
 	for i := 0; i < 1000; i++ {
 		g := &docGen{r: r}
 		src := g.doc()
-		if g.exception {
-			exceptions++
+		if g.uneven {
+			uneven++
 		}
 		first := Split(src)
 		joined := Join(first)
-		if again := Split(joined); !reflect.DeepEqual(again, first) {
-			t.Fatalf("document %d: Split(Join(Split(s))) differs from Split(s)\ndocument: %q\njoined:   %q\nfirst:\n%s again:\n%s",
-				i, src, joined, describe(first.Blocks), describe(again.Blocks))
+		if joined != src {
+			t.Fatalf("document %d: Join(Split(s)) differs\ndocument: %q\njoined:   %q\nblocks:\n%s", i, src, joined, describe(first.Blocks))
 		}
-		if !g.exception {
-			if joined != src {
-				t.Fatalf("document %d: Join(Split(s)) differs\ndocument: %q\njoined:   %q\nblocks:\n%s", i, src, joined, describe(first.Blocks))
-			}
-			assertPartition(t, src, first)
-			if t.Failed() {
-				t.Fatalf("document %d: %q", i, src)
-			}
+		if again := Split(joined); !reflect.DeepEqual(again, first) {
+			t.Fatalf("document %d: Split(Join(Split(s))) differs from Split(s)\ndocument: %q", i, src)
+		}
+		assertPartition(t, src, first)
+		if t.Failed() {
+			t.Fatalf("document %d: %q", i, src)
 		}
 	}
-	if exceptions == 0 || exceptions == 1000 {
-		t.Errorf("%d of 1000 documents had exception whitespace; the generator should make both kinds", exceptions)
+	if uneven == 0 || uneven == 1000 {
+		t.Errorf("%d of 1000 documents had uneven indentation; the generator should make both kinds", uneven)
 	}
 }
 
-// docGen generates Markdown documents from fragments. exception records whether it wrote whitespace that Join
-// normalises (lazy lines, mixed indentation, spaces on blank lines inside nested items).
+// docGen generates Markdown documents from fragments. uneven records whether it wrote lines inside nested items
+// that don't start with their item's indentation, or whitespace-only lines there (lazy lines, mixed indentation,
+// spaces on blank lines), which Split has to handle without losing a byte.
 type docGen struct {
-	r         *rand.Rand
-	b         strings.Builder
-	exception bool
+	r      *rand.Rand
+	b      strings.Builder
+	uneven bool
 }
 
 var words = []string{"alpha", "beta", "gamma", "note", "sync", "*em*", "`code`", "**bold**", "[link](https://example.com)", "done", "7", "x_y"}
@@ -123,7 +121,7 @@ func (g *docGen) list(depth int, abs, marker string) {
 			sep := g.pick("\n", "\n", "\n\n", "\n  \n")
 			if depth >= maxDepth && sep == "\n  \n" {
 				// Items below the 8th level are in their ancestor's text, so the spaces are inside a nested block.
-				g.exception = true
+				g.uneven = true
 			}
 			g.b.WriteString(sep)
 		}
@@ -136,20 +134,20 @@ func (g *docGen) item(depth int, abs, marker string) {
 	if g.r.IntN(4) == 0 {
 		g.b.WriteString("\n" + abs + content + g.words())
 	}
-	if depth > 0 && g.r.IntN(12) == 0 {
+	if depth > 0 && g.r.IntN(60) == 0 {
 		g.b.WriteString("\n" + g.words()) // a lazy line
-		g.exception = true
+		g.uneven = true
 	}
-	if strings.Contains(abs, "\t") && g.r.IntN(6) == 0 {
+	if strings.Contains(abs, "\t") && g.r.IntN(40) == 0 {
 		// The same columns as abs, spelled in spaces.
 		g.b.WriteString("\n" + strings.Repeat(" ", columns(abs)) + content + g.words())
-		g.exception = true
+		g.uneven = true
 	}
 	if g.r.IntN(5) == 0 {
 		blank := ""
-		if depth > 0 && g.r.IntN(3) == 0 {
+		if depth > 0 && g.r.IntN(4) == 0 {
 			blank = "  "
-			g.exception = true
+			g.uneven = true
 		}
 		g.b.WriteString("\n" + blank + "\n" + abs + content + g.words())
 	}
@@ -167,4 +165,13 @@ func (g *docGen) childIndent(abs string, w int) string {
 		options = append(options, "\t")
 	}
 	return options[g.r.IntN(len(options))]
+}
+
+// columns is the width of leading whitespace, with tabs to the next multiple of 4.
+func columns(ws string) int {
+	col := 0
+	for i := 0; i < len(ws); i++ {
+		col = advance(col, ws[i])
+	}
+	return col
 }

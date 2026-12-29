@@ -3,8 +3,6 @@ package mdblock
 import (
 	"os"
 	"path/filepath"
-	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -70,52 +68,67 @@ func TestJoinIsExact(t *testing.T) {
 	}
 }
 
-func TestJoinException(t *testing.T) {
+// TestSplitUnevenIndentation checks that a sub-list with a line that doesn't start with its block's indentation
+// stays in its item's text, so that the text still joins back byte for byte.
+func TestSplitUnevenIndentation(t *testing.T) {
 	tests := []struct {
 		name string
 		src  string
-		want string
+		want []Block
 	}{
 		{
-			"a lazy continuation line comes back indented",
-			"- a\n  - b\nlazy line\n",
-			"- a\n  - b\n  lazy line\n",
+			"a lazy continuation line",
+			"- a\n  - b\nlazy line\n- c\n",
+			[]Block{item(Bullet, "- a\n  - b\nlazy line"), item(Bullet, "- c")},
 		},
 		{
-			"a line with less indentation than its item comes back indented",
+			"a line with less indentation than its item",
 			"- a\n    - b\n  continued\n",
-			"- a\n    - b\n    continued\n",
+			[]Block{item(Bullet, "- a\n    - b\n  continued")},
 		},
 		{
-			"a tab instead of spaces comes back as the first line's spaces",
+			"a tab where the item has spaces",
 			"- a\n  - b\n\tcontinued\n",
-			"- a\n  - b\n    continued\n",
+			[]Block{item(Bullet, "- a\n  - b\n\tcontinued")},
 		},
 		{
-			"a nested item indented with spaces under a tab-indented parent",
+			"spaces where the parent has a tab",
 			"- a\n\t- b\n      - c\n",
-			"- a\n\t- b\n\t  - c\n",
+			[]Block{item(Bullet, "- a\n\t- b\n      - c")},
 		},
 		{
-			"spaces on a blank line inside a nested block are dropped",
-			"- a\n  - b\n   \n    more of b\n",
-			"- a\n  - b\n\n    more of b\n",
+			"only the item whose sub-list has the line keeps it",
+			"- a\n  - b\n    - c\n  lazy for c\n",
+			[]Block{item(Bullet, "- a"), nested(Bullet, "- b\n  - c\nlazy for c", 0, 1, "  ")},
 		},
 		{
-			"a carriage return on a blank line inside a nested block stays",
+			"a lazy line of a top-level item is no problem",
+			"- a\nlazy\n  - b\n",
+			[]Block{item(Bullet, "- a\nlazy"), nested(Bullet, "- b", 0, 1, "  ")},
+		},
+		{
+			"a lazy line that would be a heading if it were indented",
+			"*\n\t * 0\n0\n\t\t * 0\n0\n\t  # 00000",
+			[]Block{item(Bullet, "*\n\t * 0\n0\n\t\t * 0\n0\n\t  # 00000")},
+		},
+		{
+			"whitespace-only lines inside a nested block stay as they are",
+			"- a\n  - b\n   \n    more of b\n\t\n    and more\n",
+			[]Block{item(Bullet, "- a"), nested(Bullet, "- b\n   \n  more of b\n\t\n  and more", 0, 1, "  ")},
+		},
+		{
+			"whitespace-only lines with CRLF",
 			"- a\r\n  - b\r\n   \r\n    more of b\r\n",
-			"- a\r\n  - b\r\n\r\n    more of b\r\n",
+			[]Block{item(Bullet, "- a\r"), nested(Bullet, "- b\r\n   \r\n  more of b\r", 0, 1, "  ")},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			first := Split(tt.src)
-			got := Join(first)
-			if got != tt.want {
-				t.Fatalf("Join(Split(s)):\n got  %q\n want %q", got, tt.want)
-			}
-			if again := Split(got); !reflect.DeepEqual(again, first) {
-				t.Errorf("Split of the normalised text differs:\n got\n%s want\n%s", describe(again.Blocks), describe(first.Blocks))
+			d := Split(tt.src)
+			assertBlocks(t, withoutSeparators(d.Blocks), tt.want)
+			assertPartition(t, tt.src, d)
+			if got := Join(d); got != tt.src {
+				t.Errorf("Join(Split(s)):\n got  %q\n want %q", got, tt.src)
 			}
 		})
 	}
@@ -138,8 +151,8 @@ func TestSplitWhitespaceOnly(t *testing.T) {
 	}
 }
 
-// FuzzSplitJoin checks the round trip on any input: Split of the joined text gives the same blocks, and the Lead
-// and separators are whitespace only.
+// FuzzSplitJoin checks the round trip on any input: Join gives the text back, and the Lead and separators are
+// whitespace only.
 func FuzzSplitJoin(f *testing.F) {
 	for _, src := range []string{"", "# a\n\n- b\n  - c\n", "| a |\n|---|\n| 1 |", "---\nx: 1\n---\n", "- a\n\t- b\nlazy\n", "> q\n\n    code\r\n"} {
 		f.Add(src)
@@ -154,22 +167,8 @@ func FuzzSplitJoin(f *testing.F) {
 				t.Fatalf("block %d: Markdown %q, separator %q", i, b.Markdown, b.Separator)
 			}
 		}
-		joined := Join(first)
-		// The exception only changes spaces and tabs at the start of lines inside nested blocks.
-		if noIndent(joined) != noIndent(src) {
-			t.Fatalf("Join(Split(s)) differs in more than spaces and tabs\nsource: %q\njoined: %q", src, joined)
-		}
-		if again := Split(joined); !reflect.DeepEqual(again, first) {
-			t.Fatalf("Split(Join(Split(s))) differs\nsource: %q\njoined: %q\nfirst:\n%s again:\n%s", src, joined, describe(first.Blocks), describe(again.Blocks))
+		if joined := Join(first); joined != src {
+			t.Fatalf("Join(Split(s)) differs\nsource: %q\njoined: %q\nblocks:\n%s", src, joined, describe(first.Blocks))
 		}
 	})
-}
-
-// noIndent is s without the spaces and tabs at the start of each line.
-func noIndent(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = strings.TrimLeft(l, " \t")
-	}
-	return strings.Join(lines, "\n")
 }

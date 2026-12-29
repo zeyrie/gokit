@@ -3,10 +3,10 @@ package mdblock
 import "strings"
 
 // Join joins blocks back into a Markdown text: the Lead, then each block's lines with its absolute indentation (its
-// parent's, plus its own Indent) before each line, then its Separator. Lines that are empty, or only a \r, get no
-// indentation.
+// parent's, plus its own Indent) before each line, then its Separator. Whitespace-only lines are written as they
+// are, without the indentation.
 //
-// Join(Split(s)) == s, except whitespace that only nests (see the package documentation).
+// Join(Split(s)) == s for every s.
 //
 // Join trusts the structure of d: Parent and Depth consistent, children right after their parent. It doesn't
 // validate it; a Parent that doesn't name an earlier block is taken as none.
@@ -35,7 +35,7 @@ func writeIndented(b *strings.Builder, markdown, abs string) {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		if line != "" && line != "\r" {
+		if !isBlank(line) {
 			b.WriteString(abs)
 		}
 		b.WriteString(line)

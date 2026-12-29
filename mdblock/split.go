@@ -196,12 +196,31 @@ func (s *splitter) placeItem(n *ast.ListItem, e entry, end, parent, depth int) {
 	b.List, b.Checked = listKind(n)
 	if depth+1 < maxDepth {
 		if children := s.nestedItems(n, e, end); len(children) > 0 {
+			mark := len(s.blocks)
 			idx := s.add(b, e.start, s.trim(e.start, children[0].start), parent, depth, true)
 			s.siblings(children, end, idx, depth+1)
-			return
+			if s.indented(mark + 1) {
+				return
+			}
+			// A line of the sub-lists doesn't carry its block's indentation (a lazy line, other whitespace): Join
+			// couldn't give it back, so the item keeps its sub-lists in its own text.
+			s.blocks, s.spans, s.abs = s.blocks[:mark], s.spans[:mark], s.abs[:mark]
 		}
 	}
 	s.add(b, e.start, s.trim(e.start, end), parent, depth, true)
+}
+
+// indented says whether every non-blank line of the blocks from index from on starts with its block's absolute
+// indentation.
+func (s *splitter) indented(from int) bool {
+	for i := from; i < len(s.blocks); i++ {
+		for line := s.spans[i][0]; line < s.spans[i][1]; line++ {
+			if l := s.line(line); !isBlank(l) && !strings.HasPrefix(l, s.abs[i]) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // nestedItems are the items of an item's nested lists, when they can be its children: the item's first nested list
@@ -447,61 +466,19 @@ func (s *splitter) frontMatterEnd() int {
 }
 
 // indentOf is what a nested block's first line adds to its parent's indentation: its leading whitespace without
-// absParent, or, when the line doesn't start with absParent, the extra columns as spaces.
+// absParent. When the line doesn't start with absParent, it is all the leading whitespace, which the line then
+// doesn't start with after absParent, so the block isn't kept (see indented).
 func indentOf(first, absParent string) string {
 	lead := first[:len(first)-len(strings.TrimLeft(first, " \t"))]
-	if strings.HasPrefix(lead, absParent) {
-		return lead[len(absParent):]
-	}
-	return strings.Repeat(" ", max(0, columns(lead)-columns(absParent)))
+	return strings.TrimPrefix(lead, absParent)
 }
 
-// relative is a line of a nested block without its indentation abs: blank lines become empty (keeping a \r),
-// lines that start with abs lose it, others lose leading whitespace up to abs's width.
+// relative is a line of a nested block without its indentation abs. Whitespace-only lines stay as they are.
 func relative(line, abs string) string {
 	if isBlank(line) {
-		if strings.HasSuffix(line, "\r") {
-			return "\r"
-		}
-		return ""
+		return line
 	}
-	if strings.HasPrefix(line, abs) {
-		return line[len(abs):]
-	}
-	return stripColumns(line, columns(abs))
-}
-
-// stripColumns removes leading whitespace up to width columns; a tab that reaches past width leaves the rest of
-// its columns as spaces.
-func stripColumns(line string, width int) string {
-	col := 0
-	for i := 0; i < len(line); i++ {
-		if col >= width {
-			return line[i:]
-		}
-		switch line[i] {
-		case ' ':
-			col++
-		case '\t':
-			next := col + 4 - col%4
-			if next > width {
-				return strings.Repeat(" ", next-width) + line[i+1:]
-			}
-			col = next
-		default:
-			return line[i:]
-		}
-	}
-	return ""
-}
-
-// columns is the width of leading whitespace, with tabs to the next multiple of 4.
-func columns(ws string) int {
-	col := 0
-	for i := 0; i < len(ws); i++ {
-		col = advance(col, ws[i])
-	}
-	return col
+	return strings.TrimPrefix(line, abs)
 }
 
 // isBlank says whether a line is whitespace only, as goldmark counts it.
